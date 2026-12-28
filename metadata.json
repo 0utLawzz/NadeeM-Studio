@@ -1,0 +1,6 @@
+{
+  "name": "NadeeM Studio",
+  "description": "Social Media Publishing Studio for Facebook Pages and Reels with official Meta OAuth, encrypted Page token storage, dry-run validation, approval queue, and real Graph API analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
