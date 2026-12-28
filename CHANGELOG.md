@@ -2,6 +2,28 @@
 
 All notable changes to **NadeeM Studio** are recorded in this file.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **Real Dashboard Authentication (`server/auth.ts`, `src/components/StudioAuthGate.tsx`)**:
+  - Added `scrypt`-hashed Studio admin authentication (`STUDIO_ADMIN_PASSCODE`) with server-side opaque Bearer session tokens held strictly in browser memory (never `localStorage`/`sessionStorage`).
+  - Added atomic one-time first-run passcode claim screen when `STUDIO_ADMIN_PASSCODE` is unset in preview; configured env passcode always overrides any claimed hash.
+  - Enforced server-side authorization middleware across all sensitive `/api/*` routes (profiles, posts, logs, settings, diagnostics, setup, Meta checks, OAuth URL/Page selection) and authenticated Blob download for diagnostics export.
+- **Hard `DRY_RUN_MODE=true` Publishing Lock**:
+  - Enforced `DRY_RUN_MODE=true` directly from server environment (and default-on on Vercel); `PATCH /api/settings` returns HTTP `409` if attempting to unlock from the UI while env-locked.
+- **Vercel Preview Readiness & Durable Cron**:
+  - Added `api/index.ts`, `vercel.json` (build config, API/OAuth rewrites, SPA fallback, Hobby-compatible cron schedule), `migrations/001_postgres_init.sql`, `server/postgresStore.ts`, `server/mediaStorage.ts` (Vercel Blob REST adapter + local dev fallback), `DEPLOYMENT_CHECKLIST.md`, and `README.md`.
+  - Added `GET|POST /api/cron/publish` protected by constant-time `CRON_SECRET` Bearer verification; auto-disables in-process `setInterval` scheduler when running on Vercel.
+  - Hardened `.gitignore` (`.vercel/`, `*.db*`, `server.js`) and updated `.env.example` with placeholders only.
+  - Expanded backend verification tests (`scripts/test-backend.ts`) to cover auth hashing, one-time claim lock, Bearer sessions, `CRON_SECRET`, hard dry-run lock, and Vercel Blob URL allowlisting.
+
+## [0.1.1] - 2026-12-28
+
+### Added
+- **Live Meta App Credential Check (`POST /api/meta/check-app-credentials`)**:
+  - Verifies server-side `META_APP_ID` and `META_APP_SECRET` directly against Meta Graph API (`oauth/access_token?grant_type=client_credentials`) and reads app metadata without exposing secrets or app tokens.
+  - Added **Verify App Credentials** button under Setup & Diagnostics → Server Environment Readiness.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

@@ -4,6 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import {
+  claimInitialAdminPassword,
+  createAdminSession,
+  hashPassword,
+  isCronAuthorized,
+  isHardDryRunLocked,
+  revokeAdminBearer,
+  validateAdminBearer,
+  verifyAdminLogin,
+  verifyPassword,
+} from '../server/auth.ts';
+import {
   computeAppSecretProof,
   decryptSecret,
   encryptSecret,
@@ -11,6 +22,7 @@ import {
   redactValue,
 } from '../server/crypto.ts';
 import { computeContentHash, initSchema, seedInitialData } from '../server/db.ts';
+import { isAllowedBlobUrl } from '../server/mediaStorage.ts';
 import { mapMetaError } from '../server/metaClient.ts';
 import { consumeOAuthState, createOAuthState } from '../server/oauthHelpers.ts';
 import { executePostPublish, resolveSafeUploadPath } from '../server/publisher.ts';
@@ -145,6 +157,127 @@ async function runTests() {
 
     tmpDb.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await check('scrypt password hashing verifies matching passwords and rejects mismatches', () => {
+    const hashed = hashPassword('correct-horse-battery-staple');
+    assert.ok(hashed.startsWith('scrypt:'));
+    assert.equal(verifyPassword('correct-horse-battery-staple', hashed), true);
+    assert.equal(verifyPassword('wrong-password', hashed), false);
+    assert.equal(verifyPassword('correct-horse-battery-staple', 'invalid-format'), false);
+  });
+
+  await check('First-run admin claim is atomic and STUDIO_ADMIN_PASSCODE overrides claimed hash', () => {
+    const prevPass = process.env['STUDIO_ADMIN_PASSCODE'];
+    delete process.env['STUDIO_ADMIN_PASSCODE'];
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nadeem-auth-test-'));
+    const tmpDb = new Database(path.join(tmpDir, 'auth.db'));
+    tmpDb.pragma('foreign_keys = ON');
+    initSchema(tmpDb);
+
+    try {
+      const tooShort = claimInitialAdminPassword(tmpDb, 'short');
+      assert.equal(tooShort.ok, false);
+
+      const first = claimInitialAdminPassword(tmpDb, 'StrongInitialPass#2026');
+      assert.equal(first.ok, true);
+
+      const second = claimInitialAdminPassword(tmpDb, 'AttackerOverride#2026');
+      assert.equal(second.ok, false);
+
+      assert.equal(verifyAdminLogin(tmpDb, 'StrongInitialPass#2026'), true);
+      assert.equal(verifyAdminLogin(tmpDb, 'AttackerOverride#2026'), false);
+
+      // Env override takes precedence over claimed hash
+      process.env['STUDIO_ADMIN_PASSCODE'] = 'EnvOverridePass#2026';
+      assert.equal(verifyAdminLogin(tmpDb, 'EnvOverridePass#2026'), true);
+      assert.equal(verifyAdminLogin(tmpDb, 'StrongInitialPass#2026'), false);
+    } finally {
+      if (prevPass === undefined) {
+        delete process.env['STUDIO_ADMIN_PASSCODE'];
+      } else {
+        process.env['STUDIO_ADMIN_PASSCODE'] = prevPass;
+      }
+      tmpDb.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await check('Bearer admin sessions authenticate and revoke cleanly', () => {
+    const session = createAdminSession('Test Admin');
+    assert.ok(session.token.startsWith('ns_'));
+    assert.equal(validateAdminBearer(`Bearer ${session.token}`).authenticated, true);
+    assert.equal(validateAdminBearer('Bearer wrong_token').authenticated, false);
+    assert.equal(validateAdminBearer(undefined).authenticated, false);
+
+    revokeAdminBearer(`Bearer ${session.token}`);
+    assert.equal(validateAdminBearer(`Bearer ${session.token}`).authenticated, false);
+  });
+
+  await check('Cron endpoint authorization enforces minimum secret length and exact Bearer match', () => {
+    const prevCron = process.env['CRON_SECRET'];
+    try {
+      delete process.env['CRON_SECRET'];
+      assert.equal(isCronAuthorized('Bearer anything-at-all-123456'), false);
+
+      process.env['CRON_SECRET'] = 'too-short';
+      assert.equal(isCronAuthorized('Bearer too-short'), false);
+
+      const validSecret = 'cron-secret-value-at-least-16-chars';
+      process.env['CRON_SECRET'] = validSecret;
+      assert.equal(isCronAuthorized(`Bearer ${validSecret}`), true);
+      assert.equal(isCronAuthorized('Bearer wrong-secret-value-12345'), false);
+      assert.equal(isCronAuthorized(undefined), false);
+    } finally {
+      if (prevCron === undefined) {
+        delete process.env['CRON_SECRET'];
+      } else {
+        process.env['CRON_SECRET'] = prevCron;
+      }
+    }
+  });
+
+  await check('DRY_RUN_MODE acts as an enforced hard publishing lock', () => {
+    const prevDry = process.env['DRY_RUN_MODE'];
+    const prevVercel = process.env['VERCEL'];
+    try {
+      process.env['DRY_RUN_MODE'] = 'true';
+      delete process.env['VERCEL'];
+      assert.equal(isHardDryRunLocked(), true);
+
+      process.env['DRY_RUN_MODE'] = 'false';
+      assert.equal(isHardDryRunLocked(), false);
+
+      delete process.env['DRY_RUN_MODE'];
+      process.env['VERCEL'] = '1';
+      assert.equal(isHardDryRunLocked(), true);
+    } finally {
+      if (prevDry === undefined) {
+        delete process.env['DRY_RUN_MODE'];
+      } else {
+        process.env['DRY_RUN_MODE'] = prevDry;
+      }
+      if (prevVercel === undefined) {
+        delete process.env['VERCEL'];
+      } else {
+        process.env['VERCEL'] = prevVercel;
+      }
+    }
+  });
+
+  await check('Vercel Blob URL allowlist blocks SSRF and non-HTTPS targets', () => {
+    assert.equal(
+      isAllowedBlobUrl('https://abc123.public.blob.vercel-storage.com/reel.mp4'),
+      true,
+    );
+    assert.equal(
+      isAllowedBlobUrl('http://abc123.public.blob.vercel-storage.com/reel.mp4'),
+      false,
+    );
+    assert.equal(isAllowedBlobUrl('https://evil.example.com/reel.mp4'), false);
+    assert.equal(isAllowedBlobUrl('http://169.254.169.254/latest/meta-data/'), false);
+    assert.equal(isAllowedBlobUrl('not-a-url'), false);
   });
 
   console.log(`\nAll ${passed} backend verification checks passed.`);

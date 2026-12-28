@@ -133,6 +133,14 @@ export interface EnvReadiness {
   redirect_uri: string;
   meta_graph_api_version: string;
   dry_run_mode: boolean;
+  dry_run_env_locked?: boolean;
+  database_backend?: 'postgres_ready' | 'sqlite_local';
+  postgres_configured?: boolean;
+  storage_backend?: 'vercel_blob' | 'local_disk';
+  blob_storage_configured?: boolean;
+  cron_secret_set?: boolean;
+  admin_auth_mode?: 'env_passcode' | 'claimed_hash' | 'needs_setup';
+  vercel_runtime?: boolean;
 }
 
 export interface OverviewResponse {

@@ -42,6 +42,7 @@ import {
   exchangeCodeForUserToken,
   exchangeForLongLivedToken,
   fetchPostMetricsFromMeta,
+  verifyMetaAppCredentials,
   verifyPageToken,
 } from './server/metaClient.ts';
 import {
@@ -59,12 +60,30 @@ import {
   renderOAuthCallbackHtml,
   storeSessionPages,
 } from './server/oauthHelpers.ts';
+import {
+  claimInitialAdminPassword,
+  createAdminSession,
+  getAuthSetupState,
+  isCronAuthorized,
+  isHardDryRunLocked,
+  revokeAdminBearer,
+  validateAdminBearer,
+  verifyAdminLogin,
+} from './server/auth.ts';
+import {
+  deleteMediaObject,
+  getActiveStorageBackend,
+  uploadMediaObject,
+} from './server/mediaStorage.ts';
+import { isPostgresConfigured } from './server/postgresStore.ts';
 import { executePostPublish, resolveSafeUploadPath } from './server/publisher.ts';
-import { startScheduler } from './server/scheduler.ts';
+import { runSchedulerTick, startScheduler } from './server/scheduler.ts';
 
 ensureDataDirs();
 const db = getDb();
-startScheduler(db);
+if (!process.env['VERCEL'] && process.env['DISABLE_IN_PROCESS_SCHEDULER'] !== 'true') {
+  startScheduler(db);
+}
 
 const app = express();
 // Required so Express trusts X-Forwarded-Proto: https behind AI Studio Nginx proxy for Secure cookies
@@ -130,6 +149,7 @@ function requireSameOrigin(req: Request, res: Response, next: NextFunction): voi
 
 function getEnvReadiness() {
   const encryption = getEncryptionKey().status;
+  const authState = getAuthSetupState(db);
   return {
     meta_app_id_set: Boolean((process.env['META_APP_ID'] || '').trim()),
     meta_app_secret_set: Boolean((process.env['META_APP_SECRET'] || '').trim()),
@@ -140,15 +160,117 @@ function getEnvReadiness() {
     redirect_uri: getRedirectUri('/auth/callback'),
     meta_graph_api_version: getMetaApiVersion(db),
     dry_run_mode: isDryRunEnabled(db),
+    dry_run_env_locked: isHardDryRunLocked(),
+    database_backend: isPostgresConfigured() ? 'postgres_ready' : 'sqlite_local',
+    postgres_configured: isPostgresConfigured(),
+    storage_backend: getActiveStorageBackend(),
+    blob_storage_configured: getActiveStorageBackend() === 'vercel_blob',
+    cron_secret_set: (process.env['CRON_SECRET'] || '').trim().length >= 16,
+    admin_auth_mode: authState.mode,
+    vercel_runtime: Boolean(process.env['VERCEL']),
   };
 }
 
-// Health check
+// Public health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'nadeem-studio', dry_run_mode: isDryRunEnabled(db) });
+  res.json({
+    ok: true,
+    service: 'nadeem-studio',
+    dry_run_mode: isDryRunEnabled(db),
+    dry_run_env_locked: isHardDryRunLocked(),
+    storage_backend: getActiveStorageBackend(),
+    postgres_configured: isPostgresConfigured(),
+  });
 });
 
-// Safe uploaded media streaming with strict path confinement
+// Durable scheduled-job endpoint (Vercel Cron / external cron with Authorization: Bearer $CRON_SECRET)
+app.all('/api/cron/publish', async (req, res) => {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed.' });
+    return;
+  }
+  if (!isCronAuthorized(req.headers.authorization)) {
+    res.status(401).json({ error: 'Unauthorized cron request.' });
+    return;
+  }
+  try {
+    await runSchedulerTick(db);
+    logActivity(db, {
+      level: 'info',
+      category: 'cron',
+      message: `Durable scheduled tick completed (${isDryRunEnabled(db) ? 'Dry-Run Mode' : 'Live Confirm Mode'}).`,
+    });
+    res.json({
+      ok: true,
+      dry_run_mode: isDryRunEnabled(db),
+      executed_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: redactText(err instanceof Error ? err.message : 'Cron execution failed.'),
+    });
+  }
+});
+
+// Studio dashboard authentication routes (public before auth gate)
+app.get('/api/studio-auth/status', (req, res) => {
+  const setup = getAuthSetupState(db);
+  const session = validateAdminBearer(req.headers.authorization);
+  res.json({
+    setup_mode: setup.mode,
+    configured: setup.configured,
+    authenticated: session.authenticated,
+    expires_at: session.expiresAt,
+  });
+});
+
+app.post('/api/studio-auth/setup', requireSameOrigin, (req, res) => {
+  const schema = z.object({ passcode: z.string().min(10).max(128) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Passcode must be at least 10 characters.' });
+    return;
+  }
+  const claimed = claimInitialAdminPassword(db, parsed.data.passcode);
+  if (!claimed.ok) {
+    res.status(409).json({ error: claimed.error || 'Already configured.' });
+    return;
+  }
+  const session = createAdminSession('Studio Owner');
+  logActivity(db, {
+    level: 'info',
+    category: 'security',
+    message: 'Initial Studio admin passcode was claimed and hashed with scrypt.',
+  });
+  res.status(201).json({ ok: true, token: session.token, expires_at: session.expiresAt });
+});
+
+app.post('/api/studio-auth/login', requireSameOrigin, (req, res) => {
+  const schema = z.object({ passcode: z.string().min(1).max(128) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter your Studio passcode.' });
+    return;
+  }
+  if (!verifyAdminLogin(db, parsed.data.passcode)) {
+    logActivity(db, {
+      level: 'warn',
+      category: 'security',
+      message: 'Failed Studio admin sign-in attempt.',
+    });
+    res.status(401).json({ error: 'Invalid Studio passcode.' });
+    return;
+  }
+  const session = createAdminSession('Studio Admin');
+  res.json({ ok: true, token: session.token, expires_at: session.expiresAt });
+});
+
+app.post('/api/studio-auth/logout', requireSameOrigin, (req, res) => {
+  revokeAdminBearer(req.headers.authorization);
+  res.json({ ok: true });
+});
+
+// Safe uploaded media streaming with strict path confinement (supports local preview <img>/<video>)
 app.get('/api/media/:filename', (req, res) => {
   try {
     const raw = req.params['filename'] || '';
@@ -165,6 +287,16 @@ app.get('/api/media/:filename', (req, res) => {
   } catch {
     res.status(400).json({ error: 'Invalid media request.' });
   }
+});
+
+// Enforce server-side admin authorization on all remaining sensitive /api/* routes
+app.use('/api', (req, res, next) => {
+  const session = validateAdminBearer(req.headers.authorization);
+  if (!session.authenticated) {
+    res.status(401).json({ error: 'Authentication required. Please sign in to NadeeM Studio.' });
+    return;
+  }
+  next();
 });
 
 // Overview dashboard stats (strictly real counts & synced-only metrics)
@@ -933,7 +1065,7 @@ app.post(
       next();
     });
   },
-  (req, res) => {
+  async (req, res) => {
     const schema = z.object({
       profile_id: z.string().trim().min(1),
       title: z.string().trim().min(2).max(160),
@@ -962,6 +1094,23 @@ app.post(
       fs.unlink(req.file.path, () => {});
       res.status(400).json({ error: 'Facebook Reels require an MP4 video file.' });
       return;
+    }
+
+    let storedMedia: { filename: string; url: string; sizeBytes: number; mimeType: string } | null = null;
+    if (req.file) {
+      try {
+        storedMedia = await uploadMediaObject({
+          localTempPath: req.file.path,
+          filename: req.file.filename,
+          mimeType: req.file.mimetype,
+          sizeBytes: req.file.size,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: redactText(err instanceof Error ? err.message : 'Media upload storage failed.'),
+        });
+        return;
+      }
     }
 
     const now = new Date().toISOString();
@@ -1002,11 +1151,11 @@ app.post(
       parsed.data.caption,
       parsed.data.hashtags,
       parsed.data.media_type,
-      req.file?.filename ?? null,
+      storedMedia?.filename ?? null,
       req.file?.originalname ?? null,
-      req.file?.mimetype ?? null,
-      req.file?.size ?? null,
-      req.file ? `/api/media/${req.file.filename}` : null,
+      storedMedia?.mimeType ?? null,
+      storedMedia?.sizeBytes ?? null,
+      storedMedia?.url ?? null,
       isDryRunEnabled(db) ? 'dry_run' : 'live',
       scheduledFor && !Number.isNaN(Date.parse(scheduledFor)) ? scheduledFor : null,
       idempotencyKey,
@@ -1342,7 +1491,7 @@ app.post('/api/posts/:id/check-reel-status', requireSameOrigin, async (req, res)
   }
 });
 
-app.delete('/api/posts/:id', requireSameOrigin, (req, res) => {
+app.delete('/api/posts/:id', requireSameOrigin, async (req, res) => {
   const existing = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params['id']) as
     | PostRow
     | undefined;
@@ -1350,14 +1499,10 @@ app.delete('/api/posts/:id', requireSameOrigin, (req, res) => {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
-  if (existing.media_filename) {
-    try {
-      const target = resolveSafeUploadPath(existing.media_filename);
-      if (fs.existsSync(target)) fs.unlinkSync(target);
-    } catch {
-      // Ignore cleanup error
-    }
-  }
+  await deleteMediaObject({
+    filename: existing.media_filename,
+    mediaUrl: existing.media_url,
+  });
   db.prepare('DELETE FROM posts WHERE id = ?').run(existing.id);
   logActivity(db, {
     level: 'info',
@@ -1417,6 +1562,13 @@ app.patch('/api/settings', requireSameOrigin, (req, res) => {
   }
 
   if (parsed.data.dry_run_mode !== undefined) {
+    if (parsed.data.dry_run_mode === false && isHardDryRunLocked()) {
+      res.status(409).json({
+        error:
+          'Dry-Run Mode is hard-locked by DRY_RUN_MODE=true in server environment variables. Remove or change that env var intentionally to enable live-confirm mode.',
+      });
+      return;
+    }
     setSetting(db, 'dry_run_mode', parsed.data.dry_run_mode ? 'true' : 'false');
     logActivity(db, {
       level: parsed.data.dry_run_mode ? 'info' : 'warn',
@@ -1501,6 +1653,37 @@ app.get('/api/setup/checklist', (_req, res) => {
       'Keep Dry-Run Mode ON until a full dry-run verification completes and live API connectivity shows Verified.',
     ],
   });
+});
+
+app.post('/api/meta/check-app-credentials', requireSameOrigin, async (_req, res) => {
+  const version = getMetaApiVersion(db);
+  try {
+    const result = await verifyMetaAppCredentials({ version });
+    logActivity(db, {
+      level: 'info',
+      category: 'verification',
+      message: `Meta app credentials verified against Graph API ${version}${result.appName ? ` (App: "${result.appName}")` : ''}.`,
+      details: { api_version: result.apiVersion, app_name: result.appName },
+    });
+    res.json(result);
+  } catch (err) {
+    const isMeta = err instanceof MetaApiError;
+    const message = redactText(err instanceof Error ? err.message : 'Meta app credential check failed.');
+    logActivity(db, {
+      level: 'error',
+      category: 'verification',
+      message: `Meta app credential check failed: ${message}`,
+      details: isMeta ? { code: err.code, remediation: err.remediation } : undefined,
+    });
+    res.status(isMeta ? Math.min(err.status, 500) : 400).json({
+      ok: false,
+      error: message,
+      code: isMeta ? err.code : 'CREDENTIAL_CHECK_ERROR',
+      remediation: isMeta
+        ? err.remediation
+        : 'Confirm META_APP_ID and META_APP_SECRET match your Meta Developer App settings.',
+    });
+  }
 });
 
 function buildRedactedDiagnostics() {
@@ -1610,4 +1793,9 @@ async function startServer() {
   });
 }
 
-startServer();
+export { app };
+
+if (!process.env['VERCEL']) {
+  startServer();
+}
+

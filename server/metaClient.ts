@@ -546,16 +546,24 @@ export async function publishPhotoPost(params: {
   version: string;
   pageId: string;
   pageToken: string;
-  filePath: string;
+  filePath?: string;
+  buffer?: Buffer;
   mimeType: string;
   filename: string;
   caption: string;
   scheduledUnix?: number | null;
 }): Promise<{ postId: string; photoId: string | null; permalinkUrl: string | null; status: number }> {
-  const buffer = await fs.promises.readFile(params.filePath);
+  const buffer = params.buffer ?? (params.filePath ? await fs.promises.readFile(params.filePath) : null);
+  if (!buffer) {
+    throw new MetaApiError({
+      message: 'Photo buffer or file path is required.',
+      status: 400,
+      code: 'MISSING_MEDIA',
+    });
+  }
   const form = new FormData();
   form.append('caption', params.caption);
-  form.append('source', new Blob([buffer], { type: params.mimeType }), params.filename);
+  form.append('source', new Blob([new Uint8Array(buffer)], { type: params.mimeType }), params.filename);
   if (params.scheduledUnix) {
     form.append('published', 'false');
     form.append('scheduled_publish_time', String(params.scheduledUnix));
@@ -595,7 +603,8 @@ export async function publishReelThreePhase(params: {
   version: string;
   pageId: string;
   pageToken: string;
-  filePath: string;
+  filePath?: string;
+  buffer?: Buffer;
   fileSize: number;
   description: string;
   scheduledUnix?: number | null;
@@ -636,7 +645,14 @@ export async function publishReelThreePhase(params: {
   // Phase 2: binary transfer to verified rupload.facebook.com URL
   params.onPhase?.('uploading_bytes');
   const safeUploadUrl = validateMetaUploadUrl(startData.upload_url);
-  const videoBuffer = await fs.promises.readFile(params.filePath);
+  const videoBuffer = params.buffer ?? (params.filePath ? await fs.promises.readFile(params.filePath) : null);
+  if (!videoBuffer) {
+    throw new MetaApiError({
+      message: 'Reel MP4 buffer or file path is required.',
+      status: 400,
+      code: 'MISSING_MEDIA',
+    });
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
@@ -649,7 +665,7 @@ export async function publishReelThreePhase(params: {
         file_size: String(params.fileSize),
         'Content-Type': 'application/octet-stream',
       },
-      body: videoBuffer,
+      body: new Uint8Array(videoBuffer),
       signal: controller.signal,
     });
     const uploadText = await uploadRes.text();
@@ -910,3 +926,71 @@ export async function fetchPostMetricsFromMeta(params: {
     notes,
   };
 }
+
+export interface AppCredentialCheckResult {
+  ok: boolean;
+  apiVersion: string;
+  appName: string | null;
+  appLink: string | null;
+  tokenType: string | null;
+  checkedAt: string;
+}
+
+export async function verifyMetaAppCredentials(params: {
+  version: string;
+}): Promise<AppCredentialCheckResult> {
+  const appId = (process.env['META_APP_ID'] || '').trim();
+  const appSecret = (process.env['META_APP_SECRET'] || '').trim();
+  if (!appId || !appSecret) {
+    throw new MetaApiError({
+      message: 'META_APP_ID and META_APP_SECRET must both be configured in Settings > Secrets.',
+      status: 400,
+      code: 'MISSING_META_ENV',
+    });
+  }
+
+  const base = getGraphBase(params.version);
+  const tokenQuery = new URLSearchParams({
+    client_id: appId,
+    client_secret: appSecret,
+    grant_type: 'client_credentials',
+  });
+  const { data: tokenData } = await fetchJsonWithTimeout<{
+    access_token?: string;
+    token_type?: string;
+  }>(`${base}/oauth/access_token?${tokenQuery.toString()}`);
+
+  if (!tokenData.access_token) {
+    throw new MetaApiError({
+      message: 'Meta did not return an app access token for the provided credentials.',
+      status: 400,
+      code: 'APP_TOKEN_REJECTED',
+    });
+  }
+
+  let appName: string | null = null;
+  let appLink: string | null = null;
+  try {
+    const infoQuery = new URLSearchParams({
+      fields: 'name,link',
+      access_token: tokenData.access_token,
+    });
+    const { data: info } = await fetchJsonWithTimeout<{ name?: string; link?: string }>(
+      `${base}/${encodeURIComponent(appId)}?${infoQuery.toString()}`,
+    );
+    appName = info.name ?? null;
+    appLink = info.link ?? null;
+  } catch {
+    // Credential exchange succeeded even if app metadata lookup is restricted.
+  }
+
+  return {
+    ok: true,
+    apiVersion: params.version,
+    appName,
+    appLink,
+    tokenType: tokenData.token_type ?? 'bearer',
+    checkedAt: new Date().toISOString(),
+  };
+}
+

@@ -7,7 +7,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api';
+import { apiRequest, downloadDiagnosticsReport } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import type { ActivityLog, SetupChecklist, StudioSettings } from '../types';
 
@@ -28,6 +28,11 @@ export function SetupAndDiagnosticsView({ onSettingsChanged }: SetupAndDiagnosti
   const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
   const [copied, setCopied] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [checkingCreds, setCheckingCreds] = useState(false);
+  const [credResult, setCredResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const loadAll = async () => {
@@ -74,6 +79,33 @@ export function SetupAndDiagnosticsView({ onSettingsChanged }: SetupAndDiagnosti
       setFeedback(err instanceof Error ? err.message : 'Failed to update setting.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCheckAppCredentials = async () => {
+    setCheckingCreds(true);
+    setCredResult(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        apiVersion: string;
+        appName: string | null;
+      }>('/api/meta/check-app-credentials', { method: 'POST' });
+      setCredResult({
+        ok: true,
+        message: `Meta Graph API ${res.apiVersion} accepted your app credentials${
+          res.appName ? ` (App: ${res.appName})` : ''
+        }. Next: connect your Facebook Page in Profiles.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setCredResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Meta rejected the configured app credentials.',
+      });
+      await loadAll();
+    } finally {
+      setCheckingCreds(false);
     }
   };
 
@@ -128,26 +160,69 @@ export function SetupAndDiagnosticsView({ onSettingsChanged }: SetupAndDiagnosti
                 ) : (
                   <ShieldAlert className="w-4 h-4 text-amber-700" />
                 )}
-                {settings.dry_run_mode
-                  ? 'Dry-Run Test Mode is ON (Recommended)'
-                  : 'Dry-Run Test Mode is OFF (Confirmed Live Enabled)'}
+                {checklist.env.dry_run_env_locked
+                  ? 'Dry-Run Hard Lock Active (DRY_RUN_MODE=true)'
+                  : settings.dry_run_mode
+                    ? 'Dry-Run Test Mode is ON (Recommended)'
+                    : 'Dry-Run Test Mode is OFF (Confirmed Live Enabled)'}
               </div>
               <p className="text-xs text-slate-600 mt-1">
-                When ON, every queue run validates payload, media, schedule window, duplicate hash, and connection state without publishing publicly to Facebook.
+                {checklist.env.dry_run_env_locked
+                  ? 'Server environment variable DRY_RUN_MODE=true enforces a hard publishing lock. Public Facebook publishing cannot be enabled from the UI until that variable is intentionally changed.'
+                  : 'When ON, every queue run validates payload, media, schedule window, duplicate hash, and connection state without publishing publicly to Facebook.'}
               </p>
             </div>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || Boolean(checklist.env.dry_run_env_locked)}
               onClick={handleToggleDryRun}
-              className={`px-4 py-2 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${
+              className={`px-4 py-2 text-xs font-medium rounded-lg whitespace-nowrap transition-colors disabled:opacity-50 ${
                 settings.dry_run_mode
                   ? 'border border-slate-300 text-slate-800 hover:bg-slate-50'
                   : 'bg-slate-900 text-white hover:bg-slate-800'
               }`}
             >
-              {settings.dry_run_mode ? 'Switch to Live-Confirm Mode' : 'Re-enable Dry-Run Mode'}
+              {checklist.env.dry_run_env_locked
+                ? 'Locked by Environment'
+                : settings.dry_run_mode
+                  ? 'Switch to Live-Confirm Mode'
+                  : 'Re-enable Dry-Run Mode'}
             </button>
+          </div>
+
+          {/* Cloud Infrastructure Readiness */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-[11px] text-slate-500">Database Backend</div>
+              <div className="text-sm font-semibold text-slate-900 mt-1">
+                {checklist.env.postgres_configured ? 'PostgreSQL Ready' : 'SQLite (Local / Preview)'}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {checklist.env.postgres_configured
+                  ? 'DATABASE_URL detected.'
+                  : 'Set DATABASE_URL (Neon/Supabase) before Vercel deploy.'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-[11px] text-slate-500">Media Object Storage</div>
+              <div className="text-sm font-semibold text-slate-900 mt-1">
+                {checklist.env.blob_storage_configured ? 'Vercel Blob Active' : 'Local Disk (Dev)'}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {checklist.env.blob_storage_configured
+                  ? 'BLOB_READ_WRITE_TOKEN detected.'
+                  : 'Set BLOB_READ_WRITE_TOKEN for persistent MP4/image uploads.'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-[11px] text-slate-500">Durable Cron Secret</div>
+              <div className="text-sm font-semibold text-slate-900 mt-1">
+                {checklist.env.cron_secret_set ? 'Configured' : 'Not Set'}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Protects <code className="font-mono">/api/cron/publish</code>.
+              </p>
+            </div>
           </div>
 
           {/* Exact OAuth Callback URLs */}
@@ -188,14 +263,37 @@ export function SetupAndDiagnosticsView({ onSettingsChanged }: SetupAndDiagnosti
 
           {/* Environment Variable Readiness (booleans only) */}
           <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Server Environment Readiness
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Values stay strictly server-side in Settings &gt; Secrets. Only boolean readiness is reported here.
-              </p>
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Server Environment Readiness
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Values stay strictly server-side in Settings &gt; Secrets. Only boolean readiness is reported here.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingCreds || !checklist.env.meta_app_id_set || !checklist.env.meta_app_secret_set}
+                onClick={handleCheckAppCredentials}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingCreds ? 'animate-spin' : ''}`} />
+                {checkingCreds ? 'Checking Meta API...' : 'Verify App Credentials'}
+              </button>
             </div>
+            {credResult && (
+              <div
+                role="alert"
+                className={`px-6 py-3 border-b text-xs font-medium ${
+                  credResult.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-red-200 bg-red-50 text-red-800'
+                }`}
+              >
+                {credResult.message}
+              </div>
+            )}
             <div className="divide-y divide-slate-100">
               {checklist.required_env_vars.map((v) => (
                 <div key={v.name} className="px-6 py-3 flex items-center justify-between gap-4">
@@ -287,14 +385,18 @@ export function SetupAndDiagnosticsView({ onSettingsChanged }: SetupAndDiagnosti
                 <RefreshCw className="w-3.5 h-3.5" />
                 Refresh
               </button>
-              <a
-                href="/api/diagnostics/export"
-                download
+              <button
+                type="button"
+                onClick={() => {
+                  void downloadDiagnosticsReport().catch((err) => {
+                    setFeedback(err instanceof Error ? err.message : 'Diagnostics export failed.');
+                  });
+                }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 Download Redacted Diagnostics
-              </a>
+              </button>
             </div>
           </div>
 

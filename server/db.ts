@@ -4,7 +4,9 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { redactText, redactValue, sha256Hex } from './crypto.ts';
 
-export const DATA_DIR = path.resolve('data');
+export const DATA_DIR =
+  (process.env['DATA_DIR'] || '').trim() ||
+  (process.env['VERCEL'] ? '/tmp/nadeem-studio-data' : path.resolve('data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const DB_PATH = path.join(DATA_DIR, 'studio.db');
 
@@ -535,6 +537,10 @@ export function setSetting(db: Database.Database, key: string, value: string): v
 }
 
 export function isDryRunEnabled(db: Database.Database): boolean {
+  const envRaw = (process.env['DRY_RUN_MODE'] ?? '').trim().toLowerCase();
+  // Enforced server-side publishing lock: DRY_RUN_MODE=true (or omitted on Vercel) cannot be overridden via UI or DB.
+  if (envRaw === 'true' || envRaw === '1' || envRaw === 'yes') return true;
+  if (envRaw === '' && process.env['VERCEL']) return true;
   return getSetting(db, 'dry_run_mode', 'true') !== 'false';
 }
 

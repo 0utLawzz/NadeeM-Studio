@@ -3,6 +3,7 @@ import {
   BarChart3,
   FileEdit,
   LayoutDashboard,
+  LogOut,
   Megaphone,
   Menu,
   Plus,
@@ -19,7 +20,8 @@ import { PostsTable } from './components/PostsTable';
 import { ProfilesView } from './components/ProfilesView';
 import { SetupAndDiagnosticsView } from './components/SetupAndDiagnosticsView';
 import { ConnectionStatusLabel } from './components/StatusText';
-import { apiRequest } from './lib/api';
+import { StudioAuthGate } from './components/StudioAuthGate';
+import { apiRequest, setAuthToken, setUnauthorizedHandler } from './lib/api';
 import { formatDateTime, formatMetric } from './lib/format';
 import type { OverviewResponse, Post } from './types';
 
@@ -53,6 +55,10 @@ const VIEW_LABELS: Record<NavView, string> = {
 };
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authSetupMode, setAuthSetupMode] = useState<'env_passcode' | 'claimed_hash' | 'needs_setup'>('env_passcode');
+
   const [view, setView] = useState<NavView>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeProfileId, setActiveProfileId] = useState<string>('');
@@ -67,6 +73,25 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [composerOpen, setComposerOpen] = useState(false);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthenticated(false);
+    });
+    apiRequest<{
+      setup_mode: 'env_passcode' | 'claimed_hash' | 'needs_setup';
+      authenticated: boolean;
+    }>('/api/studio-auth/status')
+      .then((res) => {
+        setAuthSetupMode(res.setup_mode);
+        setAuthenticated(res.authenticated);
+      })
+      .catch(() => {
+        setAuthenticated(false);
+      })
+      .finally(() => setAuthChecking(false));
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   const fetchOverview = useCallback(async () => {
     try {
@@ -101,12 +126,47 @@ export default function App() {
   }, [activeProfileId, view, statusFilter, search]);
 
   useEffect(() => {
+    if (!authenticated) return;
     void fetchOverview();
-  }, [fetchOverview]);
+  }, [fetchOverview, authenticated]);
 
   useEffect(() => {
+    if (!authenticated) return;
     void fetchPosts();
-  }, [fetchPosts]);
+  }, [fetchPosts, authenticated]);
+
+  const handleLogout = async () => {
+    try {
+      await apiRequest('/api/studio-auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session regardless
+    }
+    setAuthToken(null);
+    setAuthenticated(false);
+    setOverview(null);
+    setPosts([]);
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+        Checking Studio session...
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <StudioAuthGate
+        setupMode={authSetupMode}
+        onAuthenticated={(token) => {
+          setAuthToken(token);
+          setAuthenticated(true);
+          setError(null);
+        }}
+      />
+    );
+  }
 
   const refreshAll = () => {
     void fetchOverview();
@@ -207,6 +267,14 @@ export default function App() {
               </div>
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="w-full mt-2 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
         </div>
       </aside>
 

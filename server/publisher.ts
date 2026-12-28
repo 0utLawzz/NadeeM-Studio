@@ -18,6 +18,7 @@ import {
   publishPhotoPost,
   publishReelThreePhase,
 } from './metaClient.ts';
+import { isAllowedBlobUrl, readMediaBuffer } from './mediaStorage.ts';
 
 export interface PublishOutcome {
   ok: boolean;
@@ -256,17 +257,27 @@ export async function executePostPublish(
     }
   }
 
-  // Media file checks
+  // Media file checks (supports persistent Vercel Blob URLs and local dev disk)
   let mediaPath: string | null = null;
+  const isBlobMedia = Boolean(post.media_url && isAllowedBlobUrl(post.media_url));
   let mediaCheck = { name: 'Media attachment', ok: true, detail: 'Text-only feed post' };
   if (post.media_type === 'reel') {
-    if (!post.media_filename) {
+    if (!post.media_filename && !isBlobMedia) {
       mediaCheck = {
         name: 'Media attachment',
         ok: false,
         detail: 'Reel requires an uploaded .mp4 video file before live publishing.',
       };
-    } else {
+    } else if (isBlobMedia) {
+      const isMp4 = (post.media_mime || '').includes('mp4') || (post.media_filename || '').toLowerCase().endsWith('.mp4');
+      mediaCheck = isMp4
+        ? {
+            name: 'Media attachment',
+            ok: true,
+            detail: `MP4 ready in object storage (${((post.media_size_bytes || 0) / (1024 * 1024)).toFixed(2)} MB)`,
+          }
+        : { name: 'Media attachment', ok: false, detail: 'Facebook Reels require an MP4 file.' };
+    } else if (post.media_filename) {
       try {
         mediaPath = resolveSafeUploadPath(post.media_filename);
         const stat = fs.statSync(mediaPath);
@@ -287,15 +298,21 @@ export async function executePostPublish(
       }
     }
   } else if (post.media_type === 'image') {
-    if (!post.media_filename && post.is_sample) {
+    if (!post.media_filename && !isBlobMedia && post.is_sample) {
       mediaCheck = {
         name: 'Media attachment',
         ok: true,
         detail: 'Bundled sample image preview (upload your own image for live publishing)',
       };
-    } else if (!post.media_filename) {
+    } else if (!post.media_filename && !isBlobMedia) {
       mediaCheck = { name: 'Media attachment', ok: false, detail: 'Image post requires an uploaded image file.' };
-    } else {
+    } else if (isBlobMedia) {
+      mediaCheck = {
+        name: 'Media attachment',
+        ok: true,
+        detail: `Image ready in object storage (${Math.round((post.media_size_bytes || 0) / 1024)} KB)`,
+      };
+    } else if (post.media_filename) {
       try {
         mediaPath = resolveSafeUploadPath(post.media_filename);
         const stat = fs.statSync(mediaPath);
@@ -430,12 +447,16 @@ export async function executePostPublish(
       post,
     };
   }
-  if (!mediaCheck.ok || (post.media_type === 'image' && !mediaPath) || (post.media_type === 'reel' && !mediaPath)) {
+  if (
+    !mediaCheck.ok ||
+    (post.media_type === 'image' && !mediaPath && !isBlobMedia) ||
+    (post.media_type === 'reel' && !mediaPath && !isBlobMedia)
+  ) {
     return {
       ok: false,
       mode: 'live',
       status: post.status,
-      message: 'Live publishing requires an uploaded local media file (bundled sample images cannot be published live).',
+      message: 'Live publishing requires an uploaded media file in local or object storage (bundled sample images cannot be published live).',
       checks,
       post,
     };
@@ -468,14 +489,17 @@ export async function executePostPublish(
     let metaPermalinkUrl: string | null = null;
     let finalPhase = 'published';
 
-    if (post.media_type === 'reel' && mediaPath) {
-      const stat = fs.statSync(mediaPath);
+    if (post.media_type === 'reel' && (mediaPath || isBlobMedia)) {
+      const mediaData = await readMediaBuffer({
+        filename: post.media_filename,
+        mediaUrl: post.media_url,
+      });
       const result = await publishReelThreePhase({
         version,
         pageId: profile.page_id,
         pageToken,
-        filePath: mediaPath,
-        fileSize: stat.size,
+        buffer: mediaData.buffer,
+        fileSize: mediaData.sizeBytes,
         description: combinedCaption,
         scheduledUnix,
         onPhase: (phase) => {
@@ -490,12 +514,16 @@ export async function executePostPublish(
       metaPostId = result.postId || result.videoId;
       metaPermalinkUrl = result.permalinkUrl;
       finalPhase = result.uploadStatus;
-    } else if (post.media_type === 'image' && mediaPath) {
+    } else if (post.media_type === 'image' && (mediaPath || isBlobMedia)) {
+      const mediaData = await readMediaBuffer({
+        filename: post.media_filename,
+        mediaUrl: post.media_url,
+      });
       const result = await publishPhotoPost({
         version,
         pageId: profile.page_id,
         pageToken,
-        filePath: mediaPath,
+        buffer: mediaData.buffer,
         mimeType: post.media_mime || 'image/jpeg',
         filename: post.media_original_name || 'post-image.jpg',
         caption: combinedCaption,
