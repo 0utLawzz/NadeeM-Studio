@@ -117,6 +117,7 @@ export interface PostRow {
   metrics_synced_at: string | null;
   metrics_source: 'api' | null;
   is_sample: number;
+  needs_reconciliation: number;
   created_at: string;
   updated_at: string;
 }
@@ -285,7 +286,74 @@ export function initSchema(db: Database.Database): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    -- Local production intake (Step 1 to Step 3). Moved here from server/production.ts so
+    -- every module shares one schema definition and migrations run in one place.
+    CREATE TABLE IF NOT EXISTS studio_intake (
+      id TEXT PRIMARY KEY,
+      profile_id TEXT NOT NULL,
+      spec TEXT NOT NULL,
+      stage TEXT NOT NULL DEFAULT 'intake',
+      image TEXT,
+      audio TEXT,
+      post_id TEXT,
+      planned_at TEXT,
+      error TEXT,
+      started_at TEXT,
+      updated_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    -- Per-profile queue settings. production_target and publish_target are independent buffers.
+    CREATE TABLE IF NOT EXISTS studio_pipeline_settings (
+      profile_id TEXT PRIMARY KEY,
+      target INTEGER NOT NULL DEFAULT 14,
+      low INTEGER NOT NULL DEFAULT 25,
+      render_auto INTEGER NOT NULL DEFAULT 0,
+      publish_auto INTEGER NOT NULL DEFAULT 0,
+      render_refilling INTEGER NOT NULL DEFAULT 0,
+      publish_refilling INTEGER NOT NULL DEFAULT 0,
+      times TEXT NOT NULL DEFAULT '09:00,20:00'
+    );
+
+    -- Explicit, content-bound approvals. An approval is valid only while its content_hash
+    -- matches the post's current content_hash and invalidated_at is NULL.
+    CREATE TABLE IF NOT EXISTS approvals (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('intake_approve','final_approve','queue_approve','live_consent')),
+      actor TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      note TEXT,
+      created_at TEXT NOT NULL,
+      invalidated_at TEXT,
+      invalidated_reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_approvals_entity ON approvals(entity_id, action, invalidated_at);
   `);
+  addColumnIfMissing(db, 'posts', 'needs_reconciliation', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'studio_intake', 'revision_note', 'TEXT');
+  addColumnIfMissing(db, 'studio_intake', 'attempt_count', 'INTEGER NOT NULL DEFAULT 0');
+  // Add all three queue columns first, then carry the old values over once (only on the first upgrade).
+  const addedTargets = addColumnIfMissing(db, 'studio_pipeline_settings', 'production_target', 'INTEGER NOT NULL DEFAULT 14');
+  addColumnIfMissing(db, 'studio_pipeline_settings', 'publish_target', 'INTEGER NOT NULL DEFAULT 14');
+  addColumnIfMissing(db, 'studio_pipeline_settings', 'low_water_pct', 'INTEGER NOT NULL DEFAULT 25');
+  if (addedTargets) {
+    // One-time carry-over: the old single "target" and "low" values become the new per-buffer values.
+    db.exec(`UPDATE studio_pipeline_settings SET production_target = target, publish_target = target,
+      low_water_pct = CASE WHEN low <= 17 THEN 10 ELSE 25 END`);
+  }
+}
+
+// SQLite has no "ADD COLUMN IF NOT EXISTS", so check PRAGMA table_info first.
+// Safe to run on every start: it is a no-op once the column exists.
+// Returns true only when the column was added by this call.
+function addColumnIfMissing(db: Database.Database, table: string, column: string, definition: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (cols.some((c) => c.name === column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
 }
 
 export function computeContentHash(params: {

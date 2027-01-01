@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { recordApproval } from '../server/approvals.ts';
 import {
   claimInitialAdminPassword,
   createAdminSession,
@@ -104,17 +105,29 @@ async function runTests() {
     initSchema(tmpDb);
     seedInitialData(tmpDb);
 
-    // Production draft must be blocked from direct publish/dry-run until approved
-    const draftRes = await executePostPublish(tmpDb, 'sample_reel_workflow', {
-      requestedMode: 'dry_run',
-    });
+    // Seeded sample content is demo-only: it can never be published, even when it looks approved.
+    const sampleRes = await executePostPublish(tmpDb, 'sample_feature_dryrun', { requestedMode: 'dry_run' });
+    assert.equal(sampleRes.ok, false);
+    assert.match(sampleRes.message, /Demo content/i);
+
+    // A real draft (not demo) must still be blocked until it is approved.
+    const now0 = new Date().toISOString();
+    tmpDb.prepare(
+      `INSERT INTO posts (id, profile_id, title, caption, hashtags, media_type, stage, status, publish_mode, idempotency_key, content_hash, is_sample, created_at, updated_at)
+       VALUES ('real_draft', 'profile_nadeem_says', 'Real Draft', 'Real caption', '#Real', 'text', 'production', 'draft', 'dry_run', 'idem_real_draft', 'hash_real_draft', 0, ?, ?)`,
+    ).run(now0, now0);
+    const draftRes = await executePostPublish(tmpDb, 'real_draft', { requestedMode: 'dry_run' });
     assert.equal(draftRes.ok, false);
     assert.match(draftRes.message, /approved/i);
 
-    // Approved text post passes dry-run without creating fake Meta ID or metrics
-    const dryRes = await executePostPublish(tmpDb, 'sample_feature_dryrun', {
-      requestedMode: 'dry_run',
-    });
+    // A real post with a recorded approval for its current content passes dry-run.
+    const realHash = computeContentHash({ profileId: 'profile_nadeem_says', mediaType: 'text', title: 'Real Approved', caption: 'Real caption', hashtags: '#Real' });
+    tmpDb.prepare(
+      `INSERT INTO posts (id, profile_id, title, caption, hashtags, media_type, stage, status, publish_mode, idempotency_key, content_hash, is_sample, created_at, updated_at)
+       VALUES ('real_ok', 'profile_nadeem_says', 'Real Approved', 'Real caption', '#Real', 'text', 'publishing', 'approved', 'dry_run', 'idem_real_ok', ?, 0, ?, ?)`,
+    ).run(realHash, now0, now0);
+    recordApproval(tmpDb, { entityType: 'post', entityId: 'real_ok', action: 'queue_approve', actor: 'Test Owner', contentHash: realHash });
+    const dryRes = await executePostPublish(tmpDb, 'real_ok', { requestedMode: 'dry_run' });
     assert.equal(dryRes.ok, true);
     assert.equal(dryRes.mode, 'dry_run');
     assert.equal(dryRes.status, 'dry_run_verified');
@@ -122,7 +135,7 @@ async function runTests() {
     assert.equal(dryRes.post.metrics_views, null);
 
     // Live publish blocked while DRY_RUN_MODE is true
-    const liveBlocked = await executePostPublish(tmpDb, 'sample_feature_dryrun', {
+    const liveBlocked = await executePostPublish(tmpDb, 'real_ok', {
       requestedMode: 'live',
       confirmLivePublish: true,
     });
@@ -151,6 +164,7 @@ async function runTests() {
       )
       .run(hash, now, now);
 
+    recordApproval(tmpDb, { entityType: 'post', entityId: 'pub_dup', action: 'queue_approve', actor: 'Test Owner', contentHash: hash });
     const dupRes = await executePostPublish(tmpDb, 'pub_dup', { requestedMode: 'dry_run' });
     assert.equal(dupRes.ok, false);
     assert.equal(dupRes.duplicateBlocked, true);

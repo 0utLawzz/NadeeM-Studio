@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { isDryRunEnabled, logActivity, type PostRow } from './db.ts';
 import { executePostPublish } from './publisher.ts';
+import { hasValidApproval, isDemoOrSample } from './approvals.ts';
 
 let timer: NodeJS.Timeout | null = null;
 let ticking = false;
@@ -34,6 +35,7 @@ export async function runSchedulerTick(db: Database.Database): Promise<void> {
          WHERE stage = 'publishing'
            AND status = 'scheduled'
            AND meta_post_id IS NULL
+           AND needs_reconciliation = 0
            AND scheduled_for IS NOT NULL
            AND scheduled_for <= ?
          LIMIT 5`,
@@ -41,6 +43,9 @@ export async function runSchedulerTick(db: Database.Database): Promise<void> {
       .all(nowIso) as PostRow[];
 
     for (const post of dueScheduled) {
+      // Demo content and live posts without recorded consent are never sent, even when due.
+      if (isDemoOrSample(post)) continue;
+      if (!dryRun && post.publish_mode === 'live' && !hasValidApproval(db, post.id, post.content_hash, ['live_consent'])) continue;
       logActivity(db, {
         level: 'info',
         category: 'scheduler',
@@ -64,6 +69,7 @@ export async function runSchedulerTick(db: Database.Database): Promise<void> {
          WHERE stage = 'publishing'
            AND status = 'failed'
            AND publish_mode = 'live'
+           AND needs_reconciliation = 0
            AND retry_count < max_retries
            AND next_retry_at IS NOT NULL
            AND next_retry_at <= ?

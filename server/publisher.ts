@@ -19,6 +19,7 @@ import {
   publishReelThreePhase,
 } from './metaClient.ts';
 import { isAllowedBlobUrl, readMediaBuffer } from './mediaStorage.ts';
+import { hasValidApproval, isDemoOrSample } from './approvals.ts';
 
 export interface PublishOutcome {
   ok: boolean;
@@ -123,6 +124,15 @@ export async function executePostPublish(
     throw new Error('Target brand profile not found.');
   }
 
+  // Demo and sample content is preview-only. It can never reach Meta.
+  if (isDemoOrSample(post)) {
+    return { ok: false, mode: 'dry_run', status: post.status, message: 'Demo content cannot be published.', post };
+  }
+  // A post that may have reached Facebook already needs a human check before anything else runs.
+  if (post.needs_reconciliation === 1) {
+    return { ok: false, mode: 'dry_run', status: post.status, message: 'Check Facebook first: an earlier attempt had an unknown result.', post };
+  }
+
   const globalDryRun = isDryRunEnabled(db);
   const mode: PublishMode =
     options.requestedMode === 'live' && !globalDryRun && options.confirmLivePublish
@@ -165,8 +175,28 @@ export async function executePostPublish(
     };
   }
 
+  // Approval gate: the approval must be for the content as it is now.
+  if (!hasValidApproval(db, post.id, post.content_hash, ['queue_approve', 'final_approve'])) {
+    return {
+      ok: false,
+      mode,
+      status: post.status,
+      message: 'Approval is missing or out of date for this content. Approve it again before publishing.',
+      post,
+    };
+  }
+
   // Live publish safety gate
   if (options.requestedMode === 'live') {
+    if (!globalDryRun && !hasValidApproval(db, post.id, post.content_hash, ['live_consent'])) {
+      return {
+        ok: false,
+        mode: 'dry_run',
+        status: post.status,
+        message: 'Live publishing needs consent recorded for this content. Schedule it with live confirmation first.',
+        post,
+      };
+    }
     if (globalDryRun) {
       recordAttempt(db, {
         postId: post.id,
@@ -477,18 +507,35 @@ export async function executePostPublish(
   const attemptNumber = post.retry_count + 1;
   const nowStart = new Date().toISOString();
 
-  db.prepare(`
+  // Atomic claim: only one caller can move the post into 'publishing'. A second caller gets nothing sent.
+  const claim = db.prepare(`
     UPDATE posts SET status = 'publishing', publish_mode = 'live', upload_phase = 'initializing',
       last_error = NULL, last_error_code = NULL, updated_at = ?
-    WHERE id = ?
+    WHERE id = ? AND stage = 'publishing' AND needs_reconciliation = 0
+      AND status IN ('approved', 'scheduled', 'failed', 'dry_run_verified')
+      AND meta_post_id IS NULL AND meta_video_id IS NULL
   `).run(nowStart, post.id);
+  if (claim.changes !== 1) {
+    const current = db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id) as PostRow;
+    return {
+      ok: false,
+      mode: 'live',
+      status: current.status,
+      duplicateBlocked: true,
+      message: 'Another publish for this post is already running or finished. Nothing was sent to Facebook.',
+      post: current,
+    };
+  }
 
+  // Set to true just before the first call to Meta. After that, a failure has an unknown outcome.
+  let requestSent = false;
   try {
     let metaPostId: string | null = null;
     let metaVideoId: string | null = null;
     let metaPermalinkUrl: string | null = null;
     let finalPhase = 'published';
 
+    requestSent = true;
     if (post.media_type === 'reel' && (mediaPath || isBlobMedia)) {
       const mediaData = await readMediaBuffer({
         filename: post.media_filename,
@@ -620,12 +667,15 @@ export async function executePostPublish(
     const message = redactText(err instanceof Error ? err.message : 'Publishing failed.');
     const remediation = isMeta ? err.remediation : 'Check activity logs and retry safely.';
     const retryable = isMeta ? err.retryable : false;
+    // Uncertain: the request left this server, but we do not know if Facebook accepted it.
+    const uncertain = requestSent && (!isMeta || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR' || err.status >= 500);
     const nextRetryCount = post.retry_count + 1;
     const backoffMinutes = Math.min(60, Math.pow(2, nextRetryCount));
     const nextRetryAt =
-      retryable && nextRetryCount < post.max_retries
+      !uncertain && retryable && nextRetryCount < post.max_retries
         ? new Date(Date.now() + backoffMinutes * 60_000).toISOString()
         : null;
+    const needsReconciliation = uncertain ? 1 : 0;
 
     if (isMeta && err.code === '190') {
       db.prepare(`UPDATE profiles SET connection_status = 'expired', last_error = ?, updated_at = ? WHERE id = ?`).run(
@@ -643,9 +693,18 @@ export async function executePostPublish(
         last_error = ?,
         last_error_code = ?,
         upload_phase = 'failed',
+        needs_reconciliation = ?,
         updated_at = ?
       WHERE id = ?
-    `).run(nextRetryCount, nextRetryAt, `${message} ${remediation}`, errorCode, new Date().toISOString(), post.id);
+    `).run(
+      nextRetryCount,
+      nextRetryAt,
+      `${message} ${remediation}`,
+      uncertain ? 'UNCERTAIN_OUTCOME' : errorCode,
+      needsReconciliation,
+      new Date().toISOString(),
+      post.id,
+    );
 
     recordAttempt(db, {
       postId: post.id,
@@ -680,4 +739,24 @@ export async function executePostPublish(
       post: updated,
     };
   }
+}
+
+// Startup recovery: a post still marked 'publishing' after a restart may or may not have reached Facebook.
+// It is moved to 'failed' with a reconciliation flag. It is never retried automatically.
+export function recoverInterruptedPublishing(db: Database.Database): number {
+  const result = db.prepare(`
+    UPDATE posts SET status = 'failed', needs_reconciliation = 1, next_retry_at = NULL,
+      last_error = 'Interrupted while publishing. Check the Facebook Page before retrying.',
+      last_error_code = 'INTERRUPTED', updated_at = ?
+    WHERE status = 'publishing' AND meta_post_id IS NULL AND meta_video_id IS NULL
+  `).run(new Date().toISOString());
+  return result.changes;
+}
+
+// A person has checked Facebook and confirmed the post is NOT there. Only then may it be retried.
+export function clearReconciliationFlag(db: Database.Database, postId: string): boolean {
+  const result = db.prepare(
+    "UPDATE posts SET needs_reconciliation = 0, last_error_code = NULL, updated_at = ? WHERE id = ? AND needs_reconciliation = 1",
+  ).run(new Date().toISOString(), postId);
+  return result.changes === 1;
 }

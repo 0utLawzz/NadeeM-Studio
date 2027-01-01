@@ -77,11 +77,14 @@ import {
   uploadMediaObject,
 } from './server/mediaStorage.ts';
 import { isPostgresConfigured } from './server/postgresStore.ts';
-import { executePostPublish, resolveSafeUploadPath } from './server/publisher.ts';
+import { clearReconciliationFlag, executePostPublish, recoverInterruptedPublishing, resolveSafeUploadPath } from './server/publisher.ts';
+import { hasValidApproval, invalidatePostApprovals, isDemoOrSample, recordApproval } from './server/approvals.ts';
 import { runSchedulerTick, startScheduler } from './server/scheduler.ts';
 
 ensureDataDirs();
 const db = getDb();
+// Posts left in 'publishing' by a crash are marked for a manual Facebook check. They are never auto-retried.
+recoverInterruptedPublishing(db);
 if (!process.env['VERCEL'] && process.env['DISABLE_IN_PROCESS_SCHEDULER'] !== 'true') {
   startScheduler(db);
 }
@@ -297,6 +300,8 @@ app.use('/api', (req, res, next) => {
     res.status(401).json({ error: 'Authentication required. Please sign in to NadeeM Studio.' });
     return;
   }
+  // Audit records use this verified name, never a name sent in the request body.
+  res.locals['actor'] = session.actor || 'Studio Admin';
   next();
 });
 
@@ -1192,6 +1197,11 @@ app.patch('/api/posts/:id', requireSameOrigin, (req, res) => {
     res.status(400).json({ error: 'Cannot edit a post that is publishing or already published.' });
     return;
   }
+  // Once Meta has accepted a post (including a scheduled one), local edits would not change it on Facebook.
+  if (existing.meta_post_id || existing.meta_video_id) {
+    res.status(409).json({ error: 'This post already exists on Facebook. Edit it there, or delete it before changing it here.' });
+    return;
+  }
 
   const schema = z.object({
     title: z.string().trim().min(2).max(160).optional(),
@@ -1227,21 +1237,29 @@ app.patch('/api/posts/:id', requireSameOrigin, (req, res) => {
     mediaSizeBytes: existing.media_size_bytes,
   });
 
-  db.prepare(`
-    UPDATE posts SET
-      profile_id = ?, title = ?, caption = ?, hashtags = ?, scheduled_for = ?,
-      content_hash = ?, updated_at = ?
-    WHERE id = ?
-  `).run(
-    nextProfileId,
-    nextTitle,
-    nextCaption,
-    nextHashtags,
-    nextScheduled,
-    contentHash,
-    new Date().toISOString(),
-    existing.id,
-  );
+  // Any change to approved content withdraws the approval and sends the post back to review.
+  const contentChanged = contentHash !== existing.content_hash;
+  const approvedStates = ['approved', 'scheduled', 'dry_run_verified', 'failed'];
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE posts SET
+        profile_id = ?, title = ?, caption = ?, hashtags = ?, scheduled_for = ?,
+        content_hash = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextProfileId,
+      nextTitle,
+      nextCaption,
+      nextHashtags,
+      nextScheduled,
+      contentHash,
+      new Date().toISOString(),
+      existing.id,
+    );
+    if (contentChanged && approvedStates.includes(existing.status)) {
+      invalidatePostApprovals(db, existing.id, 'content edited after approval');
+    }
+  })();
 
   const updated = db.prepare('SELECT * FROM posts WHERE id = ?').get(existing.id) as PostRow;
   res.json({ post: updated });
@@ -1269,7 +1287,9 @@ app.post('/api/posts/:id/transition', requireSameOrigin, (req, res) => {
       'return_to_production',
     ]),
     scheduled_for: z.string().trim().optional().nullable(),
+    // Ignored: the approver is always the verified session, never a name sent in the request.
     approved_by: z.string().trim().max(80).optional(),
+    confirm_live_publish: z.boolean().optional().default(false),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1279,8 +1299,21 @@ app.post('/api/posts/:id/transition', requireSameOrigin, (req, res) => {
 
   const now = new Date().toISOString();
   const { action } = parsed.data;
+  const actor = String(res.locals['actor'] || 'Studio Admin');
+  const blockDemo = () => {
+    if (isDemoOrSample(existing)) {
+      res.status(409).json({ error: 'Demo content cannot enter the Publishing Queue. Create a real post to publish.' });
+      return true;
+    }
+    return false;
+  };
 
+  // Step A: a draft must be submitted for review before it can be approved.
   if (action === 'submit_for_review') {
+    if (existing.status !== 'draft') {
+      res.status(409).json({ error: 'Only drafts can be submitted for review.' });
+      return;
+    }
     db.prepare(
       `UPDATE posts SET stage = 'production', status = 'in_review', updated_at = ? WHERE id = ?`,
     ).run(now, existing.id);
@@ -1291,18 +1324,37 @@ app.post('/api/posts/:id/transition', requireSameOrigin, (req, res) => {
       postId: existing.id,
       message: `Submitted "${existing.title}" for production review.`,
     });
+  // Step B: approval. Only from review, only for real content, and recorded with the actor and content hash.
   } else if (action === 'approve_to_queue') {
-    db.prepare(
-      `UPDATE posts SET stage = 'publishing', status = 'approved', approved_at = ?, approved_by = ?, last_error = NULL, updated_at = ? WHERE id = ?`,
-    ).run(now, parsed.data.approved_by || 'Studio Owner', now, existing.id);
+    if (blockDemo()) return;
+    if (existing.status !== 'in_review') {
+      res.status(409).json({ error: 'Submit the draft for review before approving it.' });
+      return;
+    }
+    db.transaction(() => {
+      recordApproval(db, { entityType: 'post', entityId: existing.id, action: 'queue_approve', actor, contentHash: existing.content_hash });
+      db.prepare(
+        `UPDATE posts SET stage = 'publishing', status = 'approved', approved_at = ?, approved_by = ?, last_error = NULL, updated_at = ? WHERE id = ?`,
+      ).run(now, actor, now, existing.id);
+    })();
     logActivity(db, {
       level: 'info',
       category: 'workflow',
       profileId: existing.profile_id,
       postId: existing.id,
-      message: `Approved "${existing.title}" and moved to the Publishing Queue.`,
+      message: `"${existing.title}" approved by ${actor} and moved to the Publishing Queue.`,
     });
+  // Step C: scheduling needs a valid approval for the current content. Live scheduling also needs consent.
   } else if (action === 'schedule') {
+    if (blockDemo()) return;
+    if (!['approved', 'scheduled'].includes(existing.status) || existing.stage !== 'publishing') {
+      res.status(409).json({ error: 'Approve this post before scheduling it.' });
+      return;
+    }
+    if (!hasValidApproval(db, existing.id, existing.content_hash, ['queue_approve', 'final_approve'])) {
+      res.status(409).json({ error: 'The approval is missing or out of date for this content. Approve it again.' });
+      return;
+    }
     const targetIso = parsed.data.scheduled_for
       ? new Date(parsed.data.scheduled_for).toISOString()
       : existing.scheduled_for;
@@ -1310,20 +1362,35 @@ app.post('/api/posts/:id/transition', requireSameOrigin, (req, res) => {
       res.status(400).json({ error: 'Provide a valid future schedule date and time.' });
       return;
     }
-    db.prepare(
-      `UPDATE posts SET stage = 'publishing', status = 'scheduled', scheduled_for = ?, approved_at = COALESCE(approved_at, ?), updated_at = ? WHERE id = ?`,
-    ).run(targetIso, now, now, existing.id);
+    const liveMode = existing.publish_mode === 'live' && !isDryRunEnabled(db);
+    if (liveMode && !parsed.data.confirm_live_publish) {
+      res.status(409).json({ error: 'Live publishing needs explicit confirmation for this post.' });
+      return;
+    }
+    db.transaction(() => {
+      // Consent is stored against the content hash, so it stops applying if the content changes.
+      if (liveMode) {
+        recordApproval(db, { entityType: 'post', entityId: existing.id, action: 'live_consent', actor, contentHash: existing.content_hash });
+      }
+      db.prepare(
+        `UPDATE posts SET stage = 'publishing', status = 'scheduled', scheduled_for = ?, approved_at = COALESCE(approved_at, ?), updated_at = ? WHERE id = ?`,
+      ).run(targetIso, now, now, existing.id);
+    })();
     logActivity(db, {
       level: 'info',
       category: 'workflow',
       profileId: existing.profile_id,
       postId: existing.id,
-      message: `Scheduled "${existing.title}" for ${targetIso} (${isDryRunEnabled(db) ? 'Dry-Run Mode' : 'Live Mode'}).`,
+      message: `Scheduled "${existing.title}" for ${targetIso} (${liveMode ? 'Live Mode, consent recorded' : 'Dry-Run Mode'}).`,
     });
+  // Any step back withdraws the approval for this content.
   } else if (action === 'return_to_production') {
-    db.prepare(
-      `UPDATE posts SET stage = 'production', status = 'draft', approved_at = NULL, next_retry_at = NULL, updated_at = ? WHERE id = ?`,
-    ).run(now, existing.id);
+    db.transaction(() => {
+      invalidatePostApprovals(db, existing.id, 'returned to production');
+      db.prepare(
+        `UPDATE posts SET stage = 'production', status = 'draft', approved_at = NULL, next_retry_at = NULL, updated_at = ? WHERE id = ?`,
+      ).run(now, existing.id);
+    })();
     logActivity(db, {
       level: 'info',
       category: 'workflow',
@@ -1362,12 +1429,38 @@ app.post('/api/posts/:id/publish', requireSameOrigin, async (req, res) => {
   }
 });
 
+// A person confirms on Facebook that the earlier attempt did NOT create a post. Only then is a retry allowed.
+app.post('/api/posts/:id/confirm-not-posted', requireSameOrigin, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params['id']) as PostRow | undefined;
+  if (!post) { res.status(404).json({ error: 'Post not found.' }); return; }
+  if (req.body?.confirmed !== true) {
+    res.status(400).json({ error: 'Confirm that you checked the Facebook Page and the post is not there.' });
+    return;
+  }
+  if (!clearReconciliationFlag(db, post.id)) {
+    res.status(409).json({ error: 'This post does not need a Facebook check.' });
+    return;
+  }
+  logActivity(db, {
+    level: 'warn',
+    category: 'publish_reconcile',
+    profileId: post.profile_id,
+    postId: post.id,
+    message: `${String(res.locals['actor'] || 'Studio Admin')} confirmed the uncertain publish did not reach Facebook. Retry is now allowed.`,
+  });
+  res.json({ ok: true });
+});
+
 app.post('/api/posts/:id/retry', requireSameOrigin, async (req, res) => {
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params['id']) as
     | PostRow
     | undefined;
   if (!post) {
     res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+  if (post.needs_reconciliation === 1) {
+    res.status(409).json({ error: 'Check the Facebook Page first, then confirm the post is not there before retrying.' });
     return;
   }
   const mode =

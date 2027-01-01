@@ -118,22 +118,24 @@ export function createAdminSession(label = 'Studio Admin'): { token: string; exp
   return { token, expiresAt: new Date(expiresAt).toISOString() };
 }
 
+// Returns the verified session. `actor` is the label stored at sign-in and is used for audit records.
 export function validateAdminBearer(authHeader: string | undefined): {
   authenticated: boolean;
   expiresAt: string | null;
+  actor: string | null;
 } {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return { authenticated: false, expiresAt: null };
+    return { authenticated: false, expiresAt: null, actor: null };
   }
   const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) return { authenticated: false, expiresAt: null };
+  if (!token) return { authenticated: false, expiresAt: null, actor: null };
   const entry = adminSessions.get(token);
-  if (!entry) return { authenticated: false, expiresAt: null };
+  if (!entry) return { authenticated: false, expiresAt: null, actor: null };
   if (entry.expiresAt <= Date.now()) {
     adminSessions.delete(token);
-    return { authenticated: false, expiresAt: null };
+    return { authenticated: false, expiresAt: null, actor: null };
   }
-  return { authenticated: true, expiresAt: new Date(entry.expiresAt).toISOString() };
+  return { authenticated: true, expiresAt: new Date(entry.expiresAt).toISOString(), actor: entry.label };
 }
 
 export function revokeAdminBearer(authHeader: string | undefined): void {
