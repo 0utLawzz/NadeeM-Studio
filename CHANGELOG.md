@@ -2,6 +2,28 @@
 
 All notable changes to **NadeeM Studio** are recorded in this file.
 
+## [Unreleased] - hardening branch `claude-studio-hardening`
+
+### Added
+- **Server-side approval gates** (`server/approvals.ts`): approvals bind to a hash of the content they approved; edits and returns withdraw them. Demo and sample content is refused at approval, queueing, scheduling and publishing.
+- **Atomic publishing claim and uncertain-result handling**: duplicate triggers send nothing; timeouts and 5xx after sending are flagged and never retried automatically; retry needs a "confirm not posted" step.
+- **Per-profile targets**: production inventory target (14), publishing weekly target (14), low-water refill at 25% or 10%.
+- **Backup and restore** (`scripts/studio-backup.ts`): online database copy, uploads, SHA-256 manifest, integrity check before restore, no overwrite without `--force`.
+- **Tests**: `npm run test:routes` (16 checks), `npm run test:concurrency` (5 simultaneous publishes reach Facebook once), `npm run test:backup` (11 checks).
+- **Design documents**: `docs/MULTI_DESTINATION_PLAN.md` (data model and phases for one reel fanned out to several accounts; design only).
+
+### Changed
+- Production UI: uses the new target fields; shows renderer availability instead of a fake worker status; requires a revision note to return a reel; no fabricated render percentage; "Approve to Publishing Queue" shown only for items in review.
+- `LOCAL_PRODUCTION_PIPELINE.md` rewritten to match current behaviour.
+
+### Fixed
+- The production header read a field the server does not send, which could break the page.
+- Returning a reel for revision did not withdraw the Step 1 approval; it now does.
+- A backup copy kept SQLite WAL side files; backups are now single files.
+
+### Not yet done
+- Windows Manim/FFmpeg end-to-end run; multi-destination fan-out; Buffer adapter; Google Sheets live import; hosted deployment.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
