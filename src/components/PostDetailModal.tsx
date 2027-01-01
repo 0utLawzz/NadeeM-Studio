@@ -357,7 +357,8 @@ export function PostDetailModal({
                       </button>
                     )}
 
-                    {post.stage === 'production' && (
+                    {/* Server only accepts approve_to_queue from in_review; show it only then */}
+                    {post.stage === 'production' && post.status === 'in_review' && (
                       <button
                         type="button"
                         onClick={() => handleTransition('approve_to_queue')}
