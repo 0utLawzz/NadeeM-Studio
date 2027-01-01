@@ -65,6 +65,7 @@ Test: `npm run test:backup` (11 checks, temp folders only).
 | `npm run test:routes` | Real server on a random port: approvals, demo refusal, returns, uncertain publishes, planner (16 checks) | nothing; uses a fake renderer |
 | `npm run test:concurrency` | Five simultaneous live publishes reach Facebook once (3 checks) | nothing; Facebook is stubbed in-process |
 | `npm run test:backup` | Backup, verify, restore, tamper detection (11 checks) | nothing |
+| `npm run test:phase-a` | Multi-destination schema: legacy copies, idempotent migration, DB rules, inventory rounding (32 checks) | nothing |
 | `scripts/test-pipeline.ps1` | Real Manim and FFmpeg render of three examples (Windows) | Windows office PC with the toolchain |
 
 All tests use synthetic content and temp folders. The concurrency test turns the dry-run flag off **only inside its own process** and replaces the Facebook call with a stub that refuses any host except `graph.facebook.com`. No real token is used.
@@ -73,7 +74,8 @@ All tests use synthetic content and temp folders. The concurrency test turns the
 
 ## Current boundaries and follow-up
 
-- **One destination per post.** A single rendered reel can only be published to one Page. Fanning one reel out to several accounts, each with its own caption, approval, calendar, quota and queue, is designed but not built. See `docs/MULTI_DESTINATION_PLAN.md`.
+- **One destination per post (still).** Phase A adds the multi-destination tables and mirrors legacy posts into them, but publishing still uses the old `posts` table. Fan-out, per-account approvals and queues come in later phases. See `docs/MULTI_DESTINATION_PLAN.md`.
+- **The database migration runs on every start.** It is additive. Back up the data folder before the first start of this branch on a real installation.
 - **No Buffer connection.** The Buffer adapter is not implemented. No credentials exist, so nothing here claims that Buffer works.
 - **No Google Sheets live link.** Import is CSV only (Excel and Sheets must be exported to CSV first).
 - **No hosted deployment.** The hosted design (Vercel UI and API, Neon Postgres, private media storage, and an outbound-polling PC worker with leases and heartbeat) is a proposal. Nothing is deployed and the PC exposes no listener.

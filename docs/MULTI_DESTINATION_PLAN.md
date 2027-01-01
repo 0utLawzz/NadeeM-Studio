@@ -1,6 +1,8 @@
 # Multi-destination publishing: data model and plan
 
-**Status: design only. Nothing in this document is implemented or running.** It describes what would be built, in what order, and how each step is tested. All publishing stays dry-run. No live credentials are used.
+**Status: Phase A is implemented on the branch (additive schema and legacy mirror, 32 checks). Phases B–G are not started.** Nothing here sends anything to a platform. Publishing stays dry-run and no live credentials are used.
+
+The latest decisions from the owner are in section 7. Where they differ from the first draft below, section 7 wins.
 
 ## 1. Goal in plain words
 
@@ -87,8 +89,12 @@ Approvals keep their current shape, with two new entity types:
 
 Each approval stores the content hash it approved. Changing a caption, or returning the reel, invalidates the matching approvals, as it does today.
 
-### Quota counting
-A destination's quota is the number of its `destination_posts` in status `planned`, `approved`, `scheduled`, `publishing`, `dry_run_verified` or `published` whose `planned_at` falls in the current week window. The week window is Monday 00:00 to Sunday 23:59 in `timezone`. The window is fixed so the planner and the UI always agree.
+### Inventory counting (confirmed: rolling 7 days, Asia/Karachi)
+- **Open posts** are those in status `planned`, `approved`, `scheduled`, `publishing` or `dry_run_verified`.
+- **Rolling window:** open posts whose `planned_at` is in `[now, now + 7 days)`. The start is included, the end excluded. Past posts never count.
+- **Threshold:** `max(1, floor(weekly_target × low_water_pct / 100))`. With 14 at 25%, the line is 3; at 10%, it is 1.
+- **Refill:** starts when open count is at or below the line, and fills up to exactly 100% of the target, then stops.
+- **Calendar-week view** (reporting only): Monday 00:00 to Sunday 23:59, Asia/Karachi. It does not drive refill.
 
 ## 4. Rules the server enforces
 
@@ -105,7 +111,7 @@ A destination's quota is the number of its `destination_posts` in status `planne
 
 1. Create `destinations`, `reel_assets`, `destination_posts`.
 2. For each existing profile, create one destination with that profile's current targets and thresholds.
-3. For each existing `posts` row that has media and a stage of `publishing` or `production`, create a `reel_assets` row (same file, same hash where known) and one `destination_posts` row on the profile's destination. Copy the status, caption and approval data.
+3. For each existing `posts` row, create one `reel_assets` row and one `destination_posts` row on the profile's destination. Status is mapped conservatively and **approval is not copied** (see section 7a).
 4. Keep `posts` untouched so the existing UI keeps working during the transition. Nothing is deleted.
 5. Test the migration on a **copy** of a real database first. Never run it first on the live file.
 
@@ -115,7 +121,7 @@ Each phase ends with passing tests and a commit. No phase is deployed.
 
 | Phase | What gets built | Acceptance tests (synthetic data) |
 |---|---|---|
-| A. Schema and migration | New tables, migration, one destination per profile | Migration on a copy keeps every existing post; row counts match; UNIQUE constraints hold |
+| A. Schema and migration | New tables, migration, one destination per profile | **Done:** 32 checks in `npm run test:phase-a` (legacy copies, idempotency, no manufactured approvals, DB rules) |
 | B. Destinations | Create, edit, disable destinations; per-destination targets and times | Validation (targets 1–56, 10 or 25, valid times); a disabled destination is never planned; a new destination starts empty |
 | C. Fan-out | Choose a final-approved reel and one or more destinations; write a caption per destination | Fan-out refused for unapproved or sample reels; one row per (reel, destination); a second fan-out to the same destination is refused |
 | D. Per-account approval and queue | Approve per destination; FIFO by approval time; quotas; refill thresholds | Approving in one account does not approve another; FIFO order verified with three reels; refill starts at the threshold and stops at 100%; weekly window boundaries in Asia/Karachi |
@@ -123,15 +129,35 @@ Each phase ends with passing tests and a commit. No phase is deployed.
 | F. UI | Four steps with a destination picker; per-account captions and calendar; mobile layout | Route tests for every endpoint; manual check on desktop and phone width; no horizontal scrolling |
 | G. Buffer adapter (optional, later) | Sends approved destination posts to Buffer and records Buffer's acknowledgement | Only after credentials and a written approval. Until then, no Buffer code runs |
 
-## 7. Open decisions (for the owner)
+## 7. Decisions (confirmed by the owner)
 
-1. **How many accounts per brand, and which platforms?** This decides whether `destinations` needs per-platform rules beyond Facebook Pages.
-2. **Should quotas be per calendar week (Monday start) or a rolling seven days?** This plan assumes calendar weeks in Asia/Karachi.
-3. **Can the same reel go to accounts of different brands?** This plan assumes no: a reel belongs to one brand profile. Cross-brand sharing would need a rule about brand colours and logos.
-4. **When one account's caption is changed, should the others be held?** This plan assumes no: only that account's approval is withdrawn.
+1. **Accounts per brand:** no hard-coded limit. Facebook Pages and YouTube channels are platforms. Buffer and native APIs are publishing adapters (`destinations.publisher`), so the model stays open to new platforms without schema changes.
+2. **Inventory:** rolling 7-day window, Asia/Karachi, default 14 posts (two a day), configurable. Refill at 25% or 10%, stop at 100%. Exact counting and rounding are in section 3 and pinned by tests.
+3. **Cross-brand reuse:** same brand by default. Another brand's account needs an explicit grant (`cross_brand_grants`), either "branding compatible" or a separately approved brand-specific render. The database refuses cross-brand rows without a grant. Nothing is posted automatically across brands.
+4. **Edits and returns:**
+   - A caption or hashtag edit invalidates only that destination's approval (its content hash changes; other destinations are unaffected).
+   - Editing or returning the reel invalidates every unpublished destination's approval. A database trigger does the withdrawal on return, so code cannot forget it.
+
+## 7a. Phase A: what was built, and the schema gaps
+
+Built (additive only; see `server/destinationSchema.ts`, `server/destinationRules.ts`, `scripts/test-destination-phase-a.ts`):
+- New tables `destinations`, `reel_assets`, `destination_posts`, `cross_brand_grants`, plus triggers for same-brand, demo exclusion, grant validity and return-withdraws-approvals.
+- One default destination per brand, copying the brand's publish target, low-water line and slot times.
+- Each legacy post mirrored once as an asset and a destination post. Mirrors are never overwritten afterwards.
+- **No approval is created for any legacy item.** Existing `approvals` rows are left exactly as they were.
+- Legacy statuses are shown conservatively: draft stays draft; published and anything with a Facebook ID is published; everything else (including approved, scheduled and failed) becomes in_review, so it must be approved again per destination. Uncertain-outcome flags carry over.
+
+Schema gaps to decide on before Phase B:
+- **The mirror is a one-time snapshot.** Edits or approvals made on the legacy `posts` side after mirroring do not reach `destination_posts`. Nothing publishes from the new tables until Phase D switches writers, so this is safe for now but must be closed in Phase D.
+- **Legacy approvals are not re-bound to destinations.** Their content hashes belong to `posts`, not to destination hashes, so each legacy item needs one fresh approval per destination. This is intentional; the UI must show it.
+- **Asset media hash is empty for legacy items.** `destination_posts.content_hash` uses it, so hashing at render time (Phase C) must be added before new approvals can bind to a file.
+- **Approval entity types are not enforced by the database.** `approvals.entity_id` has no foreign key, so a typo would be silent. Acceptable for now; can add a check in Phase D.
+- **Return does not clear "publishing" items.** An item already in flight is left for the publisher to finish or flag. That matches the current safety rules but should be shown in the UI.
+- **Rollback** (if ever needed, before any destination data is used): drop the four new tables and three triggers. No existing table or column is changed.
 
 ## 8. What this plan does not change
 
 - Dry-run stays on. Nothing here sends anything to Facebook or Buffer.
 - The hosted design (Vercel, Neon, private storage, PC worker) stays a separate proposal.
+- **The migration runs automatically on every start of this branch.** On a real installation, take a backup first (`npm run backup:studio`). Phase A is additive, but it does write the new tables into that database.
 - The existing single-destination flow keeps working until Phase D is complete and tested.

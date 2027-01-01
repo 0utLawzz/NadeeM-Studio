@@ -10,7 +10,8 @@ All notable changes to **NadeeM Studio** are recorded in this file.
 - **Per-profile targets**: production inventory target (14), publishing weekly target (14), low-water refill at 25% or 10%.
 - **Backup and restore** (`scripts/studio-backup.ts`): online database copy, uploads, SHA-256 manifest, integrity check before restore, no overwrite without `--force`.
 - **Tests**: `npm run test:routes` (16 checks), `npm run test:concurrency` (5 simultaneous publishes reach Facebook once), `npm run test:backup` (11 checks).
-- **Design documents**: `docs/MULTI_DESTINATION_PLAN.md` (data model and phases for one reel fanned out to several accounts; design only).
+- **Design documents**: `docs/MULTI_DESTINATION_PLAN.md` (data model, confirmed decisions, and phases for one reel fanned out to several accounts).
+- **Multi-destination Phase A** (additive only): tables `destinations`, `reel_assets`, `destination_posts`, `cross_brand_grants`; database triggers for same-brand posting, demo exclusion and return-withdraws-approvals; one-time-per-post mirror of legacy posts with no approvals created. `npm run test:phase-a` (32 checks).
 
 ### Changed
 - Production UI: uses the new target fields; shows renderer availability instead of a fake worker status; requires a revision note to return a reel; no fabricated render percentage; "Approve to Publishing Queue" shown only for items in review.
