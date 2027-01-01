@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { registerProductionRoutes } from './server/production.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -299,6 +300,7 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+registerProductionRoutes(app, requireSameOrigin);
 // Overview dashboard stats (strictly real counts & synced-only metrics)
 app.get('/api/overview', (req, res) => {
   const profileId = typeof req.query['profileId'] === 'string' ? req.query['profileId'] : null;
@@ -1788,8 +1790,8 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`NadeeM Studio server listening on http://0.0.0.0:${port}`);
+  app.listen(port, '127.0.0.1', () => {
+    console.log(`NadeeM Studio server listening on http://127.0.0.1:${port}`);
   });
 }
 

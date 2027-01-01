@@ -13,6 +13,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { ReelProducer } from './components/ReelProducer';
 import { FeaturePostsView } from './components/FeaturePostsView';
 import { PostComposerModal } from './components/PostComposerModal';
 import { PostDetailModal } from './components/PostDetailModal';
@@ -589,6 +590,7 @@ export default function App() {
                   Stage, edit, and preview Reels and image posts here. Nothing enters the Publishing Queue until explicitly approved.
                 </p>
               </div>
+              <ReelProducer profiles={profiles} activeProfileId={activeProfileId} onSaved={() => { void fetchPosts(); void fetchOverview(); }} />
               <PostsTable
                 posts={posts}
                 profiles={profiles}

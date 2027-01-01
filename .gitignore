@@ -12,3 +12,9 @@ data/
 *.db-wal
 *.db-shm
 server.js
+
+production/smoke/
+production/test-*/
+production/__pycache__/
+*.mp4
+local-*.log
