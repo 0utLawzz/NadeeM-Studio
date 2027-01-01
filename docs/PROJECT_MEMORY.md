@@ -1,6 +1,6 @@
 # Project memory (maintainer and agent handoff)
 
-Last verified development checkpoint: 2027-01-01, approved UI f36eeb7 and direct YouTube adapter ede936f, integrated on isolated branch. This is version-controlled project knowledge, not a user-data store or an automated AI memory database. Keep it safe for public source review.
+Last verified development checkpoint: 2027-01-01, approved UI refinement 6956826 and direct YouTube adapter ede936f, integrated and verified on an isolated branch. This is version-controlled project knowledge, not a user-data store or an automated AI memory database. Keep it safe for public source review.
 
 ## Stable product decisions
 
@@ -16,7 +16,7 @@ Last verified development checkpoint: 2027-01-01, approved UI f36eeb7 and direct
 
 - Local SQLite app, Express/React, authenticated media and admin access. Real Windows UI and actual Manim render verified. 98 automated checks passed (13 backend, 32 schema, 20 routes, 3 concurrency, 11 backup, 19 destination integration); compiled TypeScript and production build passed.
 - Multi-account per-brand fanout, independent account approvals and calendar planning. Direct Facebook adapter verified in a separate authorized live test; hard dry-run restored immediately afterward. In this document no real account or post identifiers are recorded.
-- Direct YouTube is implemented on the same final-approved render/fanout pipeline: exact-channel OAuth, encrypted refresh credential, explicit YouTube title/privacy/category/kids/synthetic metadata, per-account approvals, resumable transfer, duplicate and uncertain-state protection, acknowledged result and status/statistics. Isolated mock suite 18/18 passed (37 mocked HTTPS requests), existing Phase A 32/32 and actual-render destination integration 19/19 passed; lint/build passed. Real Google project configuration and explicit owner connection/upload verification are pending. Read [YouTube adapter](YOUTUBE_ADAPTER.md). Buffer remains setup-only; manual destination never transmits.
+- Direct YouTube is implemented on the same final-approved render/fanout pipeline: exact-channel OAuth, encrypted refresh credential, explicit YouTube title/privacy/category/kids/synthetic metadata, per-account approvals, resumable transfer, duplicate and uncertain-state protection, acknowledged result and status/statistics. Integrated local suite 116/116 passed (13 backend, 32 schema, 20 route, 3 concurrency, 11 backup, 19 actual-render destination, 18 YouTube mock with 37 mocked HTTPS requests); TypeScript/build passed. Real Google project configuration and explicit owner connection/upload verification are pending. Read [YouTube adapter](YOUTUBE_ADAPTER.md). Buffer remains setup-only; manual destination never transmits.
 - Running local deployment must be updated only after backup, clean diff, verification, and maintainer approval. See [local completion](LOCAL_COMPLETION.md).
 
 ## Open roadmap

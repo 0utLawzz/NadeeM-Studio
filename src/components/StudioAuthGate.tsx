@@ -70,7 +70,7 @@ export function StudioAuthGate({ setupMode, onAuthenticated }: StudioAuthGatePro
           <p className="text-xs text-slate-600 leading-relaxed">
             {isFirstRun
               ? 'STUDIO_ADMIN_PASSCODE is not set in server secrets yet. Claim this preview workspace by setting an admin passcode (hashed with scrypt and locked once saved).'
-              : 'Enter your Studio admin passcode to access brand profiles, Meta OAuth connections, queue controls, and diagnostics.'}
+              : 'Enter your Studio admin passcode to access brand profiles, Meta and YouTube account connections, queue controls, and diagnostics.'}
           </p>
         </div>
 

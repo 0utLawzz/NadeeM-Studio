@@ -431,7 +431,7 @@ export default function App() {
                   Publishing Queue
                 </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Approved posts only. Run dry-run validation, schedule delivery, inspect duplicate checks, or publish live once Meta is verified.
+                  Approved posts only. Plan local slots, verify exact Meta or YouTube accounts, and use explicit live consent for approved media.
                 </p>
               </div>
               {activeProfile&&<DestinationManager profileId={activeProfile.id}/>}
@@ -468,7 +468,7 @@ export default function App() {
                   Verified Analytics
                 </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Metrics populate strictly from live Meta Graph API insights after a post is published. Dry-run and draft posts never display invented numbers.
+                  This legacy analytics table displays synced Meta Graph API insights only. YouTube status and available video counts are in the account board. No draft or dry-run metrics are invented.
                 </p>
               </div>
 
@@ -508,7 +508,7 @@ export default function App() {
                               No synced legacy publishing records
                             </div>
                             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                              Account-specific Meta delivery records are available on the Publishing Queue. This legacy metrics table only displays synced legacy post records; no views or reach are invented.
+                              Account-specific Meta and YouTube delivery records are available on the Publishing Queue. This legacy metrics table only displays synced legacy post records; no views or reach are invented.
                             </p>
                           </td>
                         </tr>
@@ -569,7 +569,7 @@ export default function App() {
 
         {/* Quiet Footer with Credit to X */}
         <footer className="border-t border-slate-200 bg-white px-6 py-4 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-3">
-          <span>NadeeM Studio · Official Meta Graph API Publishing Console</span>
+          <span>NadeeM Studio · Multi-account publishing console</span>
           <a
             href="https://x.com"
             target="_blank"
