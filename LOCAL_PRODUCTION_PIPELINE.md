@@ -1,9 +1,9 @@
 # Local production pipeline (phase 1)
 
-This page explains how the local studio works, what protects it, and what is still missing. It describes the code on the `claude-studio-hardening` branch. Publishing is still dry-run only.
+This page explains how the local studio works, what protects it, and what is still missing. It describes the code on the `claude-studio-hardening` branch. This original workflow document is a historical checkpoint. See [current project memory](docs/PROJECT_MEMORY.md) for updated destination and publishing behavior. Default operation remains hard-locked dry-run.
 
 ## Start on Windows
-Open the existing shared workspace launcher `OPEN STUDIO.cmd`. The local-only service listens on 127.0.0.1:3188 and uses the Studio's private admin login. Keep `DRY_RUN_MODE=true` for local and preview use. The owner sets the first-run passcode; it is never stored in source.
+Follow the portable [installation instructions](INSTALL.md); an existing local workspace may supply a launcher. The local-only service listens on 127.0.0.1:3188 and uses the Studio's private admin login. Keep `DRY_RUN_MODE=true` for local and preview use. The owner sets the first-run passcode; it is never stored in source.
 
 Rendering needs a shared Python/Manim/FFmpeg toolchain. By default the worker looks for the sibling `Manim Creator Toolkit` folder two levels above `Dashboard`. Set `STUDIO_PYTHON` to use another verified Python. FFmpeg is found in the toolchain's `bin` folder or on PATH.
 

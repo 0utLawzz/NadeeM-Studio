@@ -8,21 +8,21 @@ The upload process may remove only newly created temporary copies after a reject
 
 Data backups include SQLite (consistent snapshot) and uploads; manifests use SHA-256 and are verified. To create a backup into a new location:
 
-    npm run backup:studio -- backup --data "B:\MY STUFF\Social Production Studio\Dashboard\data" --out "B:\MY STUFF\Social Production Studio\Backups\NEW-UNIQUE-BACKUP"
+    npm run backup:studio -- backup --data "C:\private\studio\data" --out "C:\private\backups\NEW-UNIQUE-BACKUP"
 
 Verify before restoration:
 
-    npm run backup:studio -- verify --from "B:\MY STUFF\Social Production Studio\Backups\NEW-UNIQUE-BACKUP"
+    npm run backup:studio -- verify --from "C:\private\backups\NEW-UNIQUE-BACKUP"
 
 Restore to a new empty folder, not over the live database:
 
-    npm run backup:studio -- restore --from "B:\MY STUFF\Social Production Studio\Backups\NEW-UNIQUE-BACKUP" --to "B:\MY STUFF\Social Production Studio\Backups\Recovery-Copy"
+    npm run backup:studio -- restore --from "C:\private\backups\NEW-UNIQUE-BACKUP" --to "C:\private\backups\Recovery-Copy"
 
-The pre-cutover backup from 2027-01-01 is preserved. The local source rollback ref bb-rollback-precutover points to the older c2bfd80 commit. Restore source into a separate worktree with the matching backup before considering a cutover; never use that old code on a newer live DB without a verified backup and migration plan.
+Maintain a verified pre-cutover backup and a matching rollback source revision. Restore source into a separate worktree with the matching backup before considering a cutover; never use that old code on a newer live DB without a verified backup and migration plan.
 
 The data backup intentionally excludes .env secrets. For a Windows-user-bound encrypted recovery snapshot use this explicit command, with a new output under the local Backups folder outside the repository:
 
-    pwsh -NoProfile -File scripts/protect-environment.ps1 -Mode Backup -Source "B:\MY STUFF\Social Production Studio\Dashboard\.env" -Output "B:\MY STUFF\Social Production Studio\Backups\Protected Environment\NEW-UNIQUE-BACKUP.dpapi"
+    pwsh -NoProfile -File scripts/protect-environment.ps1 -Mode Backup -Source "C:\private\studio\.env" -Output "C:\private\backups\Protected Environment\NEW-UNIQUE-BACKUP.dpapi"
 
 The tool verifies the encrypted bytes by round trip before writing and refuses overwrite. The encrypted recovery file must be kept private. Verify readability using -Mode Verify -Source "PATH.dpapi". To recover use -Mode Restore -Source "PATH.dpapi" -Output "NEW-PRIVATE-FILE.env"; the output must not exist. Compare privately, then replace the live .env only during a controlled repair. A new encrypted snapshot should be taken after connection/secret changes.
 
