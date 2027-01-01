@@ -84,22 +84,24 @@ export function safeEqualHex(a: string, b: string): boolean {
 }
 
 const SENSITIVE_KEY_PATTERN =
-  /^(access_token|user_token|page_token|token|token_encrypted|client_secret|app_secret|appsecret_proof|authorization|cookie|set-cookie|password|passcode|secret|input_token|fb_exchange_token|code)$/i;
+  /^(access_token|user_token|page_token|refresh_token|refresh_token_encrypted|upload_id|code_verifier|token|token_encrypted|client_secret|app_secret|appsecret_proof|authorization|cookie|set-cookie|password|passcode|secret|input_token|fb_exchange_token|code)$/i;
 
 export function redactText(text: string): string {
   if (!text) return text;
   let out = text;
   // Redact Meta access tokens (EAA... / EAAG... / EAAB...)
   out = out.replace(/EAA[A-Za-z0-9_-]{16,}/g, 'EAA[REDACTED]');
+  out = out.replace(/ya29\.[A-Za-z0-9_-]{10,}/g, 'ya29.[REDACTED]');
+  out = out.replace(/1\/\/[A-Za-z0-9_-]{16,}/g, '1//[REDACTED]');
   // Redact query params carrying sensitive values
   out = out.replace(
-    /([?&](?:access_token|input_token|client_secret|appsecret_proof|code|fb_exchange_token)=)[^&\s"'<>]+/gi,
+    /([?&](?:access_token|refresh_token|upload_id|code_verifier|input_token|client_secret|appsecret_proof|code|fb_exchange_token)=)[^&\s"'<>]+/gi,
     '$1[REDACTED]',
   );
   // Redact Bearer / OAuth authorization headers
   out = out.replace(/(Bearer|OAuth)\s+[A-Za-z0-9._\-+/=]{12,}/gi, '$1 [REDACTED]');
   // Redact env secrets if somehow echoed
-  const envSecretNames = ['META_APP_SECRET', 'TOKEN_ENCRYPTION_KEY', 'GEMINI_API_KEY'];
+  const envSecretNames = ['META_APP_SECRET', 'YOUTUBE_CLIENT_SECRET', 'TOKEN_ENCRYPTION_KEY', 'GEMINI_API_KEY'];
   for (const envName of envSecretNames) {
     const val = (process.env[envName] || '').trim();
     if (val.length >= 6) {

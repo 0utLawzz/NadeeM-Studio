@@ -19,9 +19,14 @@ export function destinationContentHash(input: {
   assetMediaHash: string | null;
   caption: string;
   hashtags: string;
+  youtubeMetadata?: {title:string;privacyStatus:string;categoryId:string;madeForKids:boolean;containsSyntheticMedia:boolean}|null;
 }): string {
   // No trimming: even a whitespace-only edit is a content change and must withdraw the approval.
-  const canonical = JSON.stringify([input.assetMediaHash ?? '', input.caption, input.hashtags]);
+  const metadata=input.youtubeMetadata;
+  const fields:unknown[]=[input.assetMediaHash ?? '', input.caption, input.hashtags];
+  // Preserve every existing Meta hash; only YouTube metadata extends the approval identity.
+  if(metadata)fields.push([metadata.title,metadata.privacyStatus,metadata.categoryId,metadata.madeForKids,metadata.containsSyntheticMedia]);
+  const canonical = JSON.stringify(fields);
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 

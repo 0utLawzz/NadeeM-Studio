@@ -10,6 +10,8 @@ import { getDb, UPLOADS_DIR, getMetaApiVersion, isDryRunEnabled, type ProfileRow
 import { recordApproval, hasValidApproval, invalidatePostApprovals } from './approvals.ts';
 import { decryptSecret, redactText } from './crypto.ts';
 import { publishReelThreePhase } from './metaClient.ts';
+import { youtubeMetadataSchema,youtubeDescription,uploadYoutubeVideo,type YoutubeMetadata } from './youtubeClient.ts';
+import { registerYoutubeRoutes,youtubeConnectionStatus,getYoutubeMetadata,saveYoutubeMetadata,getYoutubeResult,recordYoutubeResult,getVerifiedYoutubeAccess,youtubeCredentialStillCurrent } from './youtubeRoutes.ts';
 
 const stamp=()=>new Date().toISOString();
 const actor=(res:Response)=>String(res.locals['actor']||'Studio Admin');
@@ -23,7 +25,7 @@ const media=(filename:string|null)=>{
 };
 const getAsset=(db:Database.Database,id:string)=>db.prepare('SELECT * FROM reel_assets WHERE id=?').get(id) as Asset|undefined;
 const getPost=(db:Database.Database,id:string)=>db.prepare('SELECT * FROM destination_posts WHERE id=?').get(id) as DestPost|undefined;
-function approvedContext(db:Database.Database,id:string){
+function approvedContext(db:Database.Database,id:string,allowMissingYoutubeMetadata=false){
  const row=getPost(db,id); if(!row||row.legacy_post_id)throw Error('Destination post not found.');
  const d=destination(db,row.destination_id); const a=getAsset(db,row.asset_id);
  if(!d||!a)throw Error('Missing destination or reel.');
@@ -31,11 +33,22 @@ function approvedContext(db:Database.Database,id:string){
  if(a.is_sample||a.status!=='approved'||!a.media_hash||!hasValidApproval(db,a.id,a.media_hash,['final_approve']))throw Error('Final reel approval required.');
  if(a.brand_profile_id!==d.profile_id)throw Error('Cross-brand reuse needs explicit permission and is not supported by this screen.');
  const file=media(a.media_filename);
- if(file.hash!==a.media_hash||row.content_hash!==destinationContentHash({assetMediaHash:file.hash,caption:row.caption,hashtags:row.hashtags}))throw Error('Media or caption changed; approve again.');
- return {row,d,a,file};
+ const youtubeMetadata=d.publisher==='youtube_api'?getYoutubeMetadata(db,row.id):null;
+ if(d.publisher==='youtube_api'&&!youtubeMetadata&&!allowMissingYoutubeMetadata)throw Error('Explicit YouTube metadata required. Edit the account draft.');
+ if(youtubeMetadata)youtubeDescription(row.caption,row.hashtags);
+ if(file.hash!==a.media_hash||row.content_hash!==destinationContentHash({assetMediaHash:file.hash,caption:row.caption,hashtags:row.hashtags,youtubeMetadata}))throw Error('Media, caption or YouTube metadata changed; approve again.');
+ return {row,d,a,file,youtubeMetadata};
 }
-const bodySchema=z.object({caption:z.string().trim().min(1).max(2200),hashtags:z.string().max(500).default('')}).refine(x=>[x.caption,x.hashtags].filter(Boolean).join('\n\n').length<=2200,{message:'Caption and hashtags combined must be at most 2200 characters.'});
-const draftHash=(a:Asset,caption:string,hashtags:string)=>destinationContentHash({assetMediaHash:a.media_hash,caption,hashtags});
+const bodySchema=z.object({caption:z.string().trim().min(1).max(2200),hashtags:z.string().max(500).default(''),youtube_metadata:youtubeMetadataSchema.optional()}).refine(x=>[x.caption,x.hashtags].filter(Boolean).join('\n\n').length<=2200,{message:'Caption and hashtags combined must be at most 2200 characters.'});
+const draftHash=(a:Asset,caption:string,hashtags:string,youtubeMetadata:YoutubeMetadata|null=null)=>destinationContentHash({assetMediaHash:a.media_hash,caption,hashtags,youtubeMetadata});
+function accountPayload(d:Destination,input:unknown){
+ const c=bodySchema.parse(input);
+ if(d.publisher==='youtube_api'){
+  if(!c.youtube_metadata)throw Error('YouTube title, visibility, category, and explicit audience/synthetic-media declarations are required.');
+  youtubeDescription(c.caption,c.hashtags);
+ }else if(c.youtube_metadata)throw Error('YouTube metadata only belongs to YouTube drafts.');
+ return c;
+}
 function invalidate(db:Database.Database,id:string,reason:string){db.prepare('UPDATE approvals SET invalidated_at=?,invalidated_reason=? WHERE entity_id=? AND invalidated_at IS NULL').run(stamp(),reason,id);}
 function plan(db:Database.Database,d:Destination,force=false,now=Date.now()){
  if(!d.is_active)return 0;
@@ -62,8 +75,9 @@ function currentCredential(db:Database.Database,d:Destination){
  return matches.length===1?matches[0]:undefined;
 }
 
-export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler){
+export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler,options:{youtubeFetcher?:typeof fetch}={}){
  const db=getDb();
+ registerYoutubeRoutes(app,sameOrigin,db,options.youtubeFetcher);
  db.prepare("UPDATE destination_posts SET status='failed',needs_reconciliation=1,last_error='Interrupted publishing; check destination before retry.',updated_at=? WHERE status='publishing'").run(stamp());
  const auto=setInterval(()=>{try{
   for(const d of db.prepare("SELECT d.* FROM destinations d JOIN studio_pipeline_settings s ON d.profile_id=s.profile_id WHERE d.is_active=1 AND s.publish_auto=1").all() as Destination[]) db.transaction(()=>plan(db,d))();
@@ -71,7 +85,7 @@ export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler)
  function fail(res:Response,e:unknown){res.status(400).json({error:redactText(e instanceof Error?e.message:'Could not complete request.')});}
  const list=(pid:string)=>{
   syncDefaultConnection(db,pid);
-  return (db.prepare('SELECT * FROM destinations WHERE profile_id=? ORDER BY legacy_default DESC,created_at ASC').all(pid) as Destination[]).map(d=>({...d,connection_status:d.publisher==='direct_meta'&&currentCredential(db,d)?'verified':d.publisher==='manual'?'manual':d.connection_status==='verified'?'disconnected':d.connection_status,inventory:destinationInventory(db,d)}));
+  return (db.prepare('SELECT * FROM destinations WHERE profile_id=? ORDER BY legacy_default DESC,created_at ASC').all(pid) as Destination[]).map(d=>({...d,connection_status:d.publisher==='direct_meta'&&currentCredential(db,d)?'verified':d.publisher==='youtube_api'?(youtubeConnectionStatus(db,d).connected?'verified':d.connection_status==='conflict'?'conflict':'disconnected'):d.publisher==='manual'?'manual':d.connection_status==='verified'?'disconnected':d.connection_status,inventory:destinationInventory(db,d)}));
  };
  app.get('/api/profiles/:profileId/destinations',(req,res)=>{try{res.json({destinations:list(req.params.profileId),platforms:PLATFORMS});}catch(e){fail(res,e);}});
  app.post('/api/profiles/:profileId/destinations',sameOrigin,(req,res)=>{try{ensureDefault(db,req.params.profileId);const d=saveDestination(db,{...req.body,profile_id:req.params.profileId});logActivity(db,{level:'info',category:'destinations',profileId:d.profile_id,message:'Created publishing destination '+d.label});res.status(201).json({destination:d});}catch(e){fail(res,e);}});
@@ -93,12 +107,12 @@ export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler)
   const pid=req.params.profileId;
   const destinations=list(pid);
   const source=db.prepare("SELECT id,title,caption,hashtags,media_filename,media_url,status,approved_at FROM posts p WHERE profile_id=? AND media_type='reel' AND is_sample=0 AND status IN ('approved','dry_run_verified') AND meta_post_id IS NULL AND meta_video_id IS NULL AND needs_reconciliation=0 AND EXISTS(SELECT 1 FROM approvals a WHERE a.entity_id=p.id AND a.action='final_approve' AND a.content_hash=p.content_hash AND a.invalidated_at IS NULL) ORDER BY approved_at").all(pid);
-  const posts=db.prepare("SELECT dp.*,a.title,a.media_filename,a.status AS asset_status,d.label AS destination_label FROM destination_posts dp JOIN reel_assets a ON dp.asset_id=a.id JOIN destinations d ON dp.destination_id=d.id WHERE d.profile_id=? AND dp.legacy_post_id IS NULL ORDER BY COALESCE(dp.planned_at,dp.created_at) ASC").all(pid);
+  const posts=(db.prepare("SELECT dp.*,a.title,a.media_filename,a.status AS asset_status,d.label AS destination_label,d.publisher AS destination_publisher FROM destination_posts dp JOIN reel_assets a ON dp.asset_id=a.id JOIN destinations d ON dp.destination_id=d.id WHERE d.profile_id=? AND dp.legacy_post_id IS NULL ORDER BY COALESCE(dp.planned_at,dp.created_at) ASC").all(pid) as (DestPost&{destination_publisher:string})[]).map(p=>({...p,youtube_metadata:p.destination_publisher==='youtube_api'?getYoutubeMetadata(db,p.id):null,youtube_result:p.destination_publisher==='youtube_api'?getYoutubeResult(db,p.id)||null:null}));
   res.json({destinations,source,posts,dry_run:isDryRunEnabled(db)});
  }catch(e){fail(res,e);}});
  // Bind the approved local MP4 to its actual bytes, and create account-specific drafts.
  app.post('/api/destination-board/fanout',sameOrigin,(req,res)=>{try{
-  const x=z.object({post_id:z.string(),destinations:z.array(z.object({id:z.string(),caption:z.string(),hashtags:z.string().default('')})).min(1).max(56)}).parse(req.body);
+  const x=z.object({post_id:z.string(),destinations:z.array(z.object({id:z.string(),caption:z.string(),hashtags:z.string().default(''),youtube_metadata:youtubeMetadataSchema.optional()})).min(1).max(56)}).parse(req.body);
   if(new Set(x.destinations.map(y=>y.id)).size!==x.destinations.length)throw Error('Select each destination only once.');
   const p=db.prepare('SELECT * FROM posts WHERE id=?').get(x.post_id) as PostRow|undefined;
   if(!p||p.is_sample||p.media_type!=='reel'||!['approved','dry_run_verified'].includes(p.status)||p.meta_post_id||p.meta_video_id||p.needs_reconciliation||!hasValidApproval(db,p.id,p.content_hash,['final_approve']))throw Error('Choose a final-approved unpublished real reel.');
@@ -112,13 +126,14 @@ export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler)
    const a=getAsset(db,id)!;
    const result=x.destinations.map(y=>{
     const d=destination(db,y.id);if(!d||!d.is_active||d.profile_id!==p.profile_id)throw Error('Select an active account for the same brand.');
-    const c=bodySchema.parse(y);const h=draftHash(a,c.caption,c.hashtags);
+    const c=accountPayload(d,y);const h=draftHash(a,c.caption,c.hashtags,c.youtube_metadata||null);
     const old=db.prepare('SELECT * FROM destination_posts WHERE asset_id=? AND destination_id=?').get(id,d.id) as DestPost|undefined;
     if(old&&!old.legacy_post_id)throw Error('This reel is already queued for '+d.label+'.');
     if(old&&(old.meta_post_id||old.meta_video_id||old.needs_reconciliation||old.status==='published'))throw Error('Publishing history already exists for '+d.label+'.');
     const dp=old?.id||'dp_'+crypto.randomUUID();const idem=crypto.createHash('sha256').update(d.id+'|'+id+'|'+h).digest('hex');
     if(old)db.prepare("UPDATE destination_posts SET legacy_post_id=NULL,caption=?,hashtags=?,content_hash=?,idempotency_key=?,status='planned',planned_at=NULL,updated_at=? WHERE id=?").run(c.caption,c.hashtags,h,idem,stamp(),dp);
     else db.prepare("INSERT INTO destination_posts(id,asset_id,destination_id,caption,hashtags,content_hash,status,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,?,?,'planned',?,?,?)").run(dp,id,d.id,c.caption,c.hashtags,h,idem,stamp(),stamp());
+    if(c.youtube_metadata)saveYoutubeMetadata(db,dp,c.youtube_metadata);
     return dp;
    });
    db.prepare("UPDATE studio_intake SET stage='planned',planned_at=NULL,updated_at=? WHERE post_id=? AND stage='approved'").run(stamp(),p.id);
@@ -140,9 +155,10 @@ export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler)
   })();res.json({ok:true});
  }catch(e){fail(res,e);}});
  app.patch('/api/destination-board/posts/:id',sameOrigin,(req,res)=>{try{
-  const c=bodySchema.parse(req.body);const ctx=approvedContext(db,req.params.id);
-  const {row,a}=ctx;if(['published','publishing','cancelled'].includes(row.status)||row.needs_reconciliation)throw Error('This item cannot be edited.');
-  const h=draftHash(a,c.caption,c.hashtags);if(h!==row.content_hash)db.transaction(()=>{
+  const ctx=approvedContext(db,req.params.id,true);
+  const {row,a,d}=ctx;const c=accountPayload(d,req.body);if(['published','publishing','cancelled'].includes(row.status)||row.needs_reconciliation||getYoutubeResult(db,row.id))throw Error('This item cannot be edited.');
+  const h=draftHash(a,c.caption,c.hashtags,c.youtube_metadata||null);if(h!==row.content_hash)db.transaction(()=>{
+   if(c.youtube_metadata)saveYoutubeMetadata(db,row.id,c.youtube_metadata);
    invalidate(db,row.id,'destination caption changed');db.prepare("UPDATE destination_posts SET caption=?,hashtags=?,content_hash=?,status='planned',approved_at=NULL,approved_by=NULL,queue_position=NULL,planned_at=NULL,updated_at=? WHERE id=?").run(c.caption,c.hashtags,h,stamp(),row.id);
   })();res.json({ok:true});
  }catch(e){fail(res,e);}});
@@ -155,26 +171,53 @@ export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler)
   })();res.json({ok:true});
  }catch(e){fail(res,e);}});
  app.post('/api/destinations/:id/plan',sameOrigin,(req,res)=>{try{const d=destination(db,req.params.id);if(!d||!d.is_active)throw Error('Destination paused or missing.');res.json({count:db.transaction(()=>plan(db,d,req.body?.force===true))()});}catch(e){fail(res,e);}});
- app.post('/api/destination-board/posts/:id/verify',sameOrigin,(req,res)=>{try{
+ app.post('/api/destination-board/posts/:id/verify',sameOrigin,async(req,res)=>{try{
   const {row,d}=approvedContext(db,req.params.id);if(!['approved','scheduled','dry_run_verified','failed'].includes(row.status)||row.needs_reconciliation||!hasValidApproval(db,row.id,row.content_hash,['queue_approve']))throw Error('Account approval required.');
-  const verified=!!currentCredential(db,d);
+  if(getYoutubeResult(db,row.id))throw Error('YouTube already acknowledged this upload. Check the external video status.');
+  let verified=!!currentCredential(db,d);
+  if(d.publisher==='youtube_api'&&youtubeConnectionStatus(db,d).connected){
+   try{await getVerifiedYoutubeAccess(db,d,options.youtubeFetcher);verified=true;}catch{verified=false;}
+  }
+  const latest=approvedContext(db,row.id);
+  if(latest.row.content_hash!==row.content_hash||latest.d.external_id!==d.external_id||!['approved','scheduled','dry_run_verified','failed'].includes(latest.row.status)||latest.row.needs_reconciliation||!hasValidApproval(db,row.id,row.content_hash,['queue_approve']))throw Error('Approval or account changed; verify again.');
   db.prepare("UPDATE destination_posts SET status='dry_run_verified',updated_at=? WHERE id=?").run(stamp(),row.id);res.json({ok:true,payload_verified:true,connection_verified:verified,external_published:false});
  }catch(e){fail(res,e);}});
  // Deliberately manual-only live call. No scheduled timer sends externally.
  app.post('/api/destination-board/posts/:id/publish',sameOrigin,async(req,res)=>{try{
-  const {row,d,file}=approvedContext(db,req.params.id);
+  const {row,d,file,youtubeMetadata}=approvedContext(db,req.params.id);
   if(isDryRunEnabled(db))throw Error('Dry-run is locked. No external post sent.');
   if(req.body?.confirm_live_publish!==true)throw Error('Explicit live consent is required.');
   if(row.status!=='dry_run_verified'||!hasValidApproval(db,row.id,row.content_hash,['queue_approve'])||row.needs_reconciliation||row.meta_post_id||row.meta_video_id)throw Error('Current account approval and dry-run verification required.');
-  const p=currentCredential(db,d);if(!p||!p.token_encrypted||!d.external_id)throw Error('No verified unique Meta credential for this exact Facebook Page.');
-  const token=decryptSecret(p.token_encrypted);
+  if(getYoutubeResult(db,row.id))throw Error('YouTube already acknowledged this video; a duplicate upload is blocked.');
+  let token:string;let youtubeAccess:Awaited<ReturnType<typeof getVerifiedYoutubeAccess>>|null=null;
+  if(d.publisher==='youtube_api'){
+   if(!youtubeMetadata||!d.external_id)throw Error('YouTube destination metadata and exact channel identity required.');
+   youtubeAccess=await getVerifiedYoutubeAccess(db,d,options.youtubeFetcher);token=youtubeAccess.accessToken;
+  }else{
+   const p=currentCredential(db,d);if(!p||!p.token_encrypted||!d.external_id)throw Error('No verified unique Meta credential for this exact Facebook Page.');
+   token=decryptSecret(p.token_encrypted);
+  }
   const claim=db.transaction(()=>{
+   const latest=approvedContext(db,row.id);
+   if(isDryRunEnabled(db)||latest.row.status!=='dry_run_verified'||latest.row.content_hash!==row.content_hash||latest.d.external_id!==d.external_id||latest.row.needs_reconciliation||!hasValidApproval(db,row.id,row.content_hash,['queue_approve'])||getYoutubeResult(db,row.id))throw Error('Account, bytes, consent or approval changed; verify again.');
+   if(youtubeAccess&&!youtubeCredentialStillCurrent(db,latest.d,youtubeAccess.version))throw Error('YouTube connection changed; verify again.');
    if(db.prepare("SELECT 1 FROM destination_posts dp JOIN reel_assets a ON a.id=dp.asset_id WHERE dp.destination_id=? AND dp.id<>? AND a.media_hash=? AND (dp.status IN ('publishing','published') OR dp.needs_reconciliation=1)").get(d.id,row.id,file.hash))throw Error('Duplicate media already published, pending reconciliation, or in flight for this destination.');
    const n=db.prepare("UPDATE destination_posts SET status='publishing',updated_at=? WHERE id=? AND status='dry_run_verified' AND needs_reconciliation=0 AND meta_post_id IS NULL AND meta_video_id IS NULL").run(stamp(),row.id).changes;
    if(n)recordApproval(db,{entityType:'destination_post',entityId:row.id,action:'live_consent',actor:actor(res),contentHash:row.content_hash});
    return n;
   })();if(claim!==1)throw Error('Publishing is already in progress.');
   try{
+   if(youtubeAccess&&youtubeMetadata){
+    const result=await uploadYoutubeVideo({accessToken:token,channelId:youtubeAccess.channelId,buffer:file.b,metadata:youtubeMetadata,description:youtubeDescription(row.caption,row.hashtags)},options.youtubeFetcher);
+    const acknowledged=result.privacyStatus===youtubeMetadata.privacyStatus&&!['failed','rejected','deleted','unknown'].includes(result.uploadStatus);
+    db.transaction(()=>{
+     recordYoutubeResult(db,row.id,result);
+     db.prepare("UPDATE destination_posts SET status=?,needs_reconciliation=?,last_error=?,published_at=?,updated_at=? WHERE id=?").run(acknowledged?'published':'failed',acknowledged?0:1,acknowledged?null:'YouTube accepted a video ID but visibility or processing status needs review.',acknowledged?stamp():null,stamp(),row.id);
+    })();
+    logActivity(db,{level:'info',category:'destination_publish',profileId:d.profile_id,message:'YouTube acknowledged video '+result.videoId+' on '+d.label+' ('+result.privacyStatus+', '+result.uploadStatus+')'});
+    if(!acknowledged){res.status(409).json({error:'YouTube accepted the video ID but actual visibility or processing status differs. Check YouTube Studio; do not upload again.',videoId:result.videoId,permalinkUrl:result.permalinkUrl,privacyStatus:result.privacyStatus,uploadStatus:result.uploadStatus});return;}
+    res.json({ok:true,provider:'youtube',videoId:result.videoId,permalinkUrl:result.permalinkUrl,privacyStatus:result.privacyStatus,uploadStatus:result.uploadStatus});return;
+   }
    const result=await publishReelThreePhase({version:getMetaApiVersion(db),pageId:d.external_id,pageToken:token,buffer:file.b,fileSize:file.b.length,description:[row.caption,row.hashtags].filter(Boolean).join('\n\n')});
    if(!result.videoId)throw Error('Meta did not return a video ID.');
    db.prepare("UPDATE destination_posts SET status='published',meta_post_id=?,meta_video_id=?,meta_permalink_url=?,published_at=?,updated_at=? WHERE id=?").run(result.postId,result.videoId,result.permalinkUrl,stamp(),stamp(),row.id);
@@ -182,11 +225,11 @@ export function registerDestinationRoutes(app:Express,sameOrigin:RequestHandler)
    res.json({ok:true,videoId:result.videoId,permalinkUrl:result.permalinkUrl});
   }catch(e){
    db.prepare("UPDATE destination_posts SET status='failed',needs_reconciliation=1,last_error=?,updated_at=? WHERE id=?").run(redactText(e instanceof Error?e.message:'Unknown outcome'),stamp(),row.id);
-   res.status(409).json({error:'Publishing outcome uncertain. Check Facebook before any retry.'});
+   res.status(409).json({error:'Publishing outcome uncertain. Check '+(d.publisher==='youtube_api'?'YouTube Studio':'Facebook')+' before any retry.'});
   }
  }catch(e){fail(res,e);}});
  app.post('/api/destination-board/posts/:id/confirm-not-posted',sameOrigin,(req,res)=>{try{
-  const row=getPost(db,req.params.id);if(!row||row.status!=='failed'||!row.needs_reconciliation||req.body?.confirmed!==true)throw Error('Confirm you checked the destination and the reel was not posted.');
+  const row=getPost(db,req.params.id);if(!row||row.status!=='failed'||!row.needs_reconciliation||req.body?.confirmed!==true||getYoutubeResult(db,row.id))throw Error('Confirm you checked the destination and the reel was not posted. An acknowledged video ID cannot be cleared.');
   db.prepare("UPDATE destination_posts SET needs_reconciliation=0,updated_at=? WHERE id=?").run(stamp(),row.id);res.json({ok:true});
  }catch(e){fail(res,e);}});
 }

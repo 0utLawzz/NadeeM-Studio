@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import crypto from 'node:crypto';
+import { YOUTUBE_CHANNEL_ID } from './youtubeClient.ts';
 import { rollingInventoryCount, lowWaterThreshold, slotsToFill } from './destinationRules.ts';
 
 export const PLATFORMS = ['facebook_page','youtube_channel'] as const;
@@ -57,6 +58,7 @@ export function saveDestination(db:Database.Database,input:Input,id?:string){
  if(old&&(x.platform!==old.platform||x.publisher!==old.publisher))throw Error('Platform and adapter are immutable. Create another destination instead.');
  if(!old?.legacy_default&&x.publisher!=='manual'&&!x.external_id)throw Error('An external account ID is required for this adapter.');
  if(x.publisher==='youtube_api'&&x.platform!=='youtube_channel')throw Error('YouTube API only supports YouTube channels.');
+ if(x.publisher==='youtube_api'&&(!x.external_id||!YOUTUBE_CHANNEL_ID.test(x.external_id)))throw Error('YouTube requires the exact UC channel ID (24 characters).');
  if(old?.legacy_default&&(x.platform!==old.platform||x.publisher!==old.publisher||x.external_id!==old.external_id))throw Error('Change the default Page connection in Profiles & Meta OAuth.');
  if(x.external_id&&db.prepare('SELECT 1 FROM destinations WHERE platform=? AND external_id=? AND id<>?').get(x.platform,x.external_id,id||''))throw Error('This external account is already registered.');
  const identityChanged=old&&(old.external_id!==x.external_id||old.platform!==x.platform||old.publisher!==x.publisher);
@@ -64,7 +66,11 @@ export function saveDestination(db:Database.Database,input:Input,id?:string){
  if(old&&!x.is_active&&db.prepare("SELECT 1 FROM destination_posts WHERE destination_id=? AND status='publishing'").get(id))throw Error('Wait for the current publishing attempt to finish.');
  const stamp=new Date().toISOString();const key=id||'dest_'+crypto.randomUUID();
  db.transaction(()=>{
-  if(identityChanged)invalidateDestination(db,key,'destination account changed');
+  if(identityChanged){
+   invalidateDestination(db,key,'destination account changed');
+   // An OAuth token is never reused for a different destination account, even if changed back.
+   if(old?.publisher==='youtube_api'&&db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='youtube_credentials'").get())db.prepare('DELETE FROM youtube_credentials WHERE destination_id=?').run(key);
+  }
   if(old){
    db.prepare('UPDATE destinations SET platform=?,publisher=?,label=?,external_id=?,weekly_target=?,low_water_pct=?,slot_times=?,is_active=?,connection_status=?,updated_at=? WHERE id=?')
     .run(x.platform,x.publisher,x.label,x.external_id||null,x.weekly_target,x.low_water_pct,x.slot_times,+x.is_active,identityChanged?'disconnected':old.connection_status,stamp,key);
