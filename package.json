@@ -10,7 +10,10 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:routes": "tsx scripts/test-routes.ts"
+    "test:routes": "tsx scripts/test-routes.ts",
+    "test:concurrency": "tsx scripts/test-concurrency.ts",
+    "test:backup": "tsx scripts/test-backup.ts",
+    "backup:studio": "tsx scripts/studio-backup.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
