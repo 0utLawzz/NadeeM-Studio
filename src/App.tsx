@@ -201,18 +201,18 @@ export default function App() {
   const publishedPosts = posts.filter((p) => p.status === 'published');
 
   return (
-    <div className="studio-shell min-h-screen flex flex-col lg:flex-row">
+    <div className="studio-shell studio-orbit-shell min-h-screen flex flex-col">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-900/40"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
 
       {/* Sidebar Navigation */}
       <aside
-        className={`studio-sidebar fixed inset-y-0 left-0 z-50 w-56 flex flex-col transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`studio-sidebar fixed inset-y-0 left-0 z-50 w-56 flex flex-col transition-transform ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -233,7 +233,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileMenuOpen(false)}
             aria-label="Close navigation"
-            className="p-1.5 text-white lg:hidden"
+            className="p-1.5 text-white"
           >
             <X className="w-4 h-4" />
           </button>
@@ -293,19 +293,15 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation"
-              className="p-2 -ml-2 text-slate-600 hover:text-slate-900 lg:hidden"
+              className="studio-menu-trigger p-2 -ml-2 text-slate-600 hover:text-slate-900"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0 whitespace-nowrap">
-              <span className="text-slate-500 hidden sm:inline">NadeeM Studio</span>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400 hidden sm:inline"/>
-              <span className="font-semibold text-slate-900 truncate">{VIEW_LABELS[view]}</span>
-            </div>
+            <button className="studio-top-brand" onClick={()=>navigate('overview')}><span className="studio-brand-mark">N</span><span><b>NadeeM Studio</b><small>Creative workspace</small></span></button>
           </div>
 
+          <nav className="studio-pills studio-quick" aria-label="Quick navigation">{NAV_ITEMS.filter(n=>['overview','production','queue','analytics','profiles'].includes(n.id)).map(({id,label,icon:Icon})=><button key={id} aria-current={view===id?'page':undefined} aria-label={'Open '+(id==='queue'?'Publishing':label)+' tab'} className={view===id?'on':''} onClick={()=>navigate(id)}><Icon size={14}/>{id==='queue'?'Publishing':label}</button>)}</nav>
           <div className="studio-top-actions flex items-center gap-2 shrink-0">
-            <div className="studio-pills studio-quick" aria-label="Quick navigation">{(['overview','production','queue'] as const).map(v=><button key={v} aria-label={'Open '+(v==='queue'?'Publishing':v==='overview'?'Overview':'Production')+' tab'} className={view===v?'on':''} onClick={()=>navigate(v)}>{v==='queue'?'Publishing':v==='overview'?'Overview':'Production'}</button>)}</div>
             <div className="studio-pills" aria-label="Color theme"><button aria-label="Light theme" aria-pressed={theme==='light'} title="Light theme" className={theme==='light'?'on':''} onClick={()=>setTheme('light')}><Sun size={15}/><span className="studio-theme-label">Light</span></button><button aria-label="Dark theme" aria-pressed={theme==='dark'} title="Dark theme" className={theme==='dark'?'on':''} onClick={()=>setTheme('dark')}><Moon size={15}/><span className="studio-theme-label">Dark</span></button></div>
             <select
               aria-label="Filter by brand profile"
@@ -332,6 +328,7 @@ export default function App() {
           </div>
         </header>
 
+        <div className="studio-context"><span><ShieldCheck size={14}/> {dryRunMode?'Dry-run safeguard ON':'Live confirm mode'}</span><span>{VIEW_LABELS[view]}</span><button onClick={()=>void handleLogout()} aria-label="Sign out"><LogOut size={14}/> <span>Sign out</span></button></div>
         <main className="studio-content flex-1 p-3 sm:p-6 lg:p-7 w-full mx-auto space-y-6">
           {error && (
             <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
