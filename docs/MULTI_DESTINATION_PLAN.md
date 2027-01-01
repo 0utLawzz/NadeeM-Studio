@@ -1,6 +1,6 @@
 # Multi-destination publishing: data model and plan
 
-**Status: Phase A is implemented on the branch (additive schema and legacy mirror, 32 checks). Phases B–G are not started.** Nothing here sends anything to a platform. Publishing stays dry-run and no live credentials are used.
+**Historical design proposal:** Phase A and subsequent local multi-destination implementation are now complete. For verified current behavior and unresolved hosted/adapters work see [project memory](PROJECT_MEMORY.md) and [local completion](LOCAL_COMPLETION.md). This proposal is not an authorization to send publicly.
 
 The latest decisions from the owner are in section 7. Where they differ from the first draft below, section 7 wins.
 

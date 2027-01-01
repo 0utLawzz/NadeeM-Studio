@@ -1,5 +1,7 @@
 # Vercel Preview Deployment Checklist & Migration Guide
 
+> **Historical planning only:** Do not deploy the current runtime. PostgreSQL is only a connectivity probe; durable online storage, sessions and remote worker protocol remain incomplete. See [current project memory](docs/PROJECT_MEMORY.md).
+
 This checklist prepares **NadeeM Studio** for a **protected Vercel Preview deployment** with `DRY_RUN_MODE=true` hard-locked. **Do not deploy to production or publish publicly to Facebook until every step below is reviewed and verified.**
 
 ---

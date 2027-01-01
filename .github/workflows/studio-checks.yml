@@ -1,0 +1,28 @@
+name: Studio checks
+on:
+  pull_request:
+  push:
+    branches: [main, local-production-pipeline, claude-studio-hardening]
+permissions:
+  contents: read
+jobs:
+  isolated-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DRY_RUN_MODE: 'true'
+      DISABLE_IN_PROCESS_SCHEDULER: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.15.0'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npx tsx scripts/test-backend.ts
+      - run: npm run test:phase-a
+      - run: npm run test:routes
+      - run: npm run test:concurrency
+      - run: npm run test:backup

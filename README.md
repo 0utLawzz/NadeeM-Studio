@@ -1,37 +1,61 @@
 # NadeeM Studio
 
-Social Media Publishing Studio for **Facebook Pages and Reels** (initially configured for **NadeeM Says**, with multi-brand profile support).
+Local-first, multi-brand social content production and publishing workspace. One dashboard manages script intake, approval, video rendering, final review, per-account planning and explicitly authorized publishing.
 
-## Features
-- **Profile-Based Meta OAuth & Manual Token Fallback:** Official Meta OAuth 2.0 popup flow with browser-bound CSRF state, server-side Page discovery (`/me/accounts`), and AES-256-GCM encrypted Page access tokens at rest (never sent to the browser).
-- **Real Dashboard Authentication:** `scrypt`-hashed Studio passcode login with in-memory Bearer sessions protecting every sensitive `/api/*` route, plus a one-time atomic first-run claim screen when `STUDIO_ADMIN_PASSCODE` is unset in local preview.
-- **Hard Publishing Lock:** Setting `DRY_RUN_MODE=true` strictly blocks public Facebook publishing at the server level (cannot be bypassed from the UI or database).
-- **Production vs. Publishing Workflow:** Draft → In Review → Approved → Publishing Queue → Dry-Run Verified / Scheduled → Published Live / Failed.
-- **Duplicate Prevention & Safe Retries:** Unique `idempotency_key`, SHA-256 `content_hash` collision checks, attempt audit history, exponential backoff retries, and durable `/api/cron/publish` endpoint protected by `CRON_SECRET`.
-- **Verified Metrics Only:** Syncs real views, reach, engagement, and watch time from Meta Graph API (`v27.0`) after live publishing — never invents metrics.
-- **Redacted Diagnostics:** Automatic credential/token redaction across logs, errors, and downloadable JSON diagnostics exports.
+## Start here
 
-## Local Development
+- [Installation and operation](INSTALL.md)
+- [Four-stage workflow](LOCAL_PRODUCTION_PIPELINE.md)
+- [Current implementation and QA](docs/LOCAL_COMPLETION.md)
+- [Project memory and handoff](docs/PROJECT_MEMORY.md)
+- [Recovery and delete protection](docs/DELETE_PROTECTION.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
-```bash
-cp .env.example .env
-# Fill in STUDIO_ADMIN_PASSCODE, TOKEN_ENCRYPTION_KEY, META_APP_ID, META_APP_SECRET (keep DRY_RUN_MODE=true)
-npm install
-npm run dev
-```
+## What works
 
-## Build, Lint & Tests
+| Area | Current status |
+|---|---|
+| Content | Manual intake, CSV import (including Google Sheets exported as CSV), optional image/audio, per-brand themes |
+| Production | Content-bound first approval, local Python/Manim and FFmpeg rendering, measured elapsed time, real MP4 previews |
+| Review | Final approval or return with revision note, approval invalidation on edits |
+| Publishing | Per-account captions, approvals, quotas, Karachi-time calendar, FIFO refill, pause/resume |
+| Direct Facebook | Verified Page connection, explicit manual live consent, duplicate protection, uncertain-result reconciliation |
+| Dashboard | Real stage counts, light/dark themes, responsive layout |
+| Recovery | Verified SQLite/media backups, protected deletion, encrypted local environment recovery on Windows |
 
-```bash
+YouTube API and Buffer destinations are setup-only; manual destinations never send. The online dashboard, durable PostgreSQL storage and remote render-worker heartbeat are not yet complete. Local planning does not schedule a post on Facebook. Do not treat this repository as a production-ready hosted SaaS.
+
+## Quick start
+
+Follow [INSTALL.md](INSTALL.md) for prerequisites and Windows instructions. In a fresh, isolated local checkout:
+
+```powershell
+Copy-Item .env.example .env
+# Configure local secrets privately; keep DRY_RUN_MODE=true.
+npm ci
 npm run build
-npm run lint
-npx tsx scripts/test-backend.ts
+$env:NODE_ENV='production'
+$env:DRY_RUN_MODE='true'
+$env:PORT='3188'
+npx tsx server.ts
 ```
 
-## Vercel Preview Deployment
+Open http://127.0.0.1:3188. Keep automatic external sending disabled, and never use real accounts in developer tests.
 
-See **[DEPLOYMENT_CHECKLIST.md](./DEPLOYMENT_CHECKLIST.md)** for PostgreSQL migration (`migrations/001_postgres_init.sql`), Vercel Blob object storage (`BLOB_READ_WRITE_TOKEN`), durable cron setup (`/api/cron/publish`), Meta OAuth callback URLs, and GitHub PR review steps.
+## Verification
 
----
+```text
+npm run lint
+npm run build
+npx tsx scripts/test-backend.ts
+npm run test:phase-a
+npm run test:routes
+npm run test:concurrency
+npm run test:backup
+```
 
-*Built for safe dry-run-first Facebook publishing. Social updates & credit on [X](https://x.com).*
+Real rendering integration additionally requires a working Manim Python and FFmpeg (see INSTALL.md). The latest verified local UI release passed 98 checks, including the actual renderer integration. See the implementation checkpoint for coverage and limitations.
+
+## Licensing
+
+No repository license has been selected. Do not assume an open-source grant or commercial redistribution rights. Licensing remains a maintainer decision.
