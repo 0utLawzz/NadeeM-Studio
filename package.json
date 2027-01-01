@@ -14,7 +14,8 @@
     "test:concurrency": "tsx scripts/test-concurrency.ts",
     "test:backup": "tsx scripts/test-backup.ts",
     "test:phase-a": "tsx scripts/test-destination-phase-a.ts",
-    "backup:studio": "tsx scripts/studio-backup.ts"
+    "backup:studio": "tsx scripts/studio-backup.ts",
+    "test:destinations": "tsx scripts/test-destination-integration.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -9,7 +9,7 @@ import type Database from 'better-sqlite3';
 export type ApprovalAction = 'intake_approve' | 'final_approve' | 'queue_approve' | 'live_consent';
 
 export interface ApprovalInput {
-  entityType: 'intake' | 'post';
+  entityType: 'intake' | 'post' | 'reel_asset' | 'destination_post';
   entityId: string;
   action: ApprovalAction;
   actor: string;
@@ -61,6 +61,9 @@ export function hasValidApproval(
 // Returns the number of approvals that were invalidated.
 export function invalidatePostApprovals(db: Database.Database, postId: string, reason: string): number {
   const stamp = new Date().toISOString();
+  db.prepare("UPDATE approvals SET invalidated_at=?,invalidated_reason=? WHERE entity_type='reel_asset' AND entity_id IN (SELECT id FROM reel_assets WHERE legacy_post_id=?) AND invalidated_at IS NULL").run(stamp,reason.slice(0,200),postId);
+  db.prepare("UPDATE reel_assets SET status='returned',updated_at=? WHERE legacy_post_id=? AND status='approved'").run(stamp,postId);
+  db.prepare("UPDATE destination_posts SET planned_at=NULL,approved_at=NULL,approved_by=NULL,queue_position=NULL,updated_at=? WHERE asset_id IN (SELECT id FROM reel_assets WHERE legacy_post_id=?) AND status NOT IN ('published','publishing') AND needs_reconciliation=0").run(stamp,postId);
   const result = db
     .prepare(
       `UPDATE approvals SET invalidated_at = ?, invalidated_reason = ?

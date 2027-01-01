@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import {spawn} from 'node:child_process';
+import Database from 'better-sqlite3';
+const root=process.cwd(), dir=fs.mkdtempSync(path.join(os.tmpdir(),'studio-destination-qa-'));
+const port=await new Promise<number>((resolve,reject)=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const n=(s.address() as net.AddressInfo).port;s.close(()=>resolve(n))});s.on('error',reject)});
+const base='http://127.0.0.1:'+port;
+const passcode='synthetic-test-only-password-123';
+const python=process.env.STUDIO_PYTHON;
+if(!python||!fs.existsSync(python))throw Error('STUDIO_PYTHON must point to the real Manim Python.');
+const env={...process.env,DATA_DIR:dir,PORT:String(port),APP_URL:base,NODE_ENV:'production',STUDIO_ADMIN_PASSCODE:passcode,DRY_RUN_MODE:'true',DISABLE_IN_PROCESS_SCHEDULER:'true',TOKEN_ENCRYPTION_KEY:'a'.repeat(64)};
+delete (env as any).VERCEL;
+const child=spawn(process.execPath,[path.join(root,'node_modules','tsx','dist','cli.mjs'),'server.ts'],{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+let logs='';child.stderr.on('data',b=>logs+=b.toString());child.stdout.on('data',b=>logs+=b.toString());
+const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+let token='';let count=0;const ok=(name:string)=>{count++;console.log('PASS: '+name)};
+async function request(method:string,url:string,body?:unknown,expected=200,auth=true){const res=await fetch(base+url,{method,headers:{...(auth&&token?{Authorization:'Bearer '+token}:{}),Origin:base,...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});const txt=await res.text();let data:any;try{data=JSON.parse(txt)}catch{data=txt};assert.equal(res.status,expected,method+' '+url+' '+JSON.stringify(data));return data}
+try{
+ for(let i=0;i<60;i++){try{const r=await fetch(base+'/api/health');if(r.ok)break}catch{}if(child.exitCode!==null)throw Error(logs);await sleep(500)}
+ await request('GET','/api/profiles/profile_nadeem_says/destinations',undefined,401,false);ok('Account routes require login');
+ token=(await request('POST','/api/studio-auth/login',{passcode},200,false)).token;
+ const pid='profile_nadeem_says',url='/api/profiles/'+pid+'/destinations';
+ const listing=await request('GET',url);assert.equal(listing.destinations.length,1);const legacy=listing.destinations[0].id;ok('One existing default destination');
+ const defaultInput={platform:'facebook_page',publisher:'manual',label:'QA account A',external_id:'QA-A',weekly_target:2,low_water_pct:25,slot_times:'09:00,20:00'};
+ const a=(await request('POST',url,defaultInput,201)).destination.id;
+ const b=(await request('POST',url,{...defaultInput,label:'QA account B',external_id:'QA-B'},201)).destination.id;ok('Multiple destinations per brand');
+ await request('POST',url,defaultInput,400);ok('Duplicate external account blocked');
+ await request('POST',url,{...defaultInput,external_id:'QA-C',weekly_target:0},400);
+ await request('POST',url,{...defaultInput,external_id:'QA-C',slot_times:'9:00,09:00'},400);ok('Invalid target and duplicate normalized slots blocked');
+ await request('PATCH','/api/destinations/'+a,{publisher:'direct_meta'},400);ok('Adapter immutable');
+ await request('POST','/api/destinations/'+legacy+'/pause',{});assert.equal((await request('POST','/api/production/plan/'+pid,{})).count,0);ok('Paused legacy destination does not plan');
+ await request('POST','/api/destinations/'+legacy+'/resume',{});
+ await request('POST','/api/destinations/'+a+'/pause',{});await request('POST','/api/destinations/'+a+'/plan',{},400);await request('POST','/api/destinations/'+a+'/resume',{});ok('Paused account refuses planner, resume does not send');
+ await request('POST','/api/production/import',{items:[{profileId:pid,title:'Synthetic QA: small steps',lines:['Practice one useful habit','Review results with patience'],duration:8,theme:'reflection',caption:'Synthetic QA caption not for public distribution',hashtags:'#QA'}]},201);
+ let item=(await request('GET','/api/production/pipeline/'+pid)).items[0];
+ await request('POST','/api/production/item/'+item.id+'/render',{},409);ok('Intake approval required before render');
+ await request('POST','/api/production/item/'+item.id+'/approve',{});
+ const started=Date.now();await request('POST','/api/production/item/'+item.id+'/render',{});
+ for(let i=0;i<180;i++){await sleep(1000);item=(await request('GET','/api/production/pipeline/'+pid)).items[0];if(item.stage==='review'||item.stage==='failed')break;}
+ assert.equal(item.stage,'review',JSON.stringify(item));ok('Actual Windows Manim render ('+Math.round((Date.now()-started)/1000)+' seconds)');
+ const prev=await fetch(base+item.media_url,{headers:{Authorization:'Bearer '+token}});assert.ok(prev.ok);const binary=Buffer.from(await prev.arrayBuffer());assert.equal(binary.subarray(4,8).toString(),'ftyp');ok('Authenticated actual MP4 preview '+binary.length+' bytes');
+ const payload={post_id:item.post_id,destinations:[{id:a,caption:'QA A',hashtags:'#A'},{id:b,caption:'QA B',hashtags:'#B'}]};
+ await request('POST','/api/destination-board/fanout',payload,400);ok('Fanout blocked before final approval');
+ await request('POST','/api/production/item/'+item.id+'/final',{});
+ const f=await request('POST','/api/destination-board/fanout',payload,201);assert.equal(f.ids.length,2);ok('One rendered reel creates separate account drafts');
+ await request('POST','/api/destination-board/fanout',payload,400);ok('Duplicate fan-out blocked');
+ const [pa,pb]=f.ids;const row='/api/destination-board/posts/';
+ await request('POST',row+pa+'/verify',{},400);
+ await request('POST',row+pa+'/approve',{});await request('POST',row+pb+'/verify',{},400);ok('Account approvals isolated');
+ await request('POST',row+pb+'/approve',{});
+ await request('PATCH',row+pa,{caption:'QA revised A',hashtags:'#A'});await request('POST',row+pa+'/verify',{},400);
+ const ver=await request('POST',row+pb+'/verify',{});assert.equal(ver.external_published,false);ok('Caption edit invalidates only the edited destination');
+ await request('POST',row+pa+'/approve',{});
+ assert.equal((await request('POST','/api/destinations/'+a+'/plan',{force:true})).count,1);
+ assert.equal((await request('POST','/api/destinations/'+b+'/plan',{force:true})).count,1);
+ const board=await request('GET','/api/profiles/'+pid+'/destination-board');assert.equal(board.posts.length,2);assert(board.posts.every((x:any)=>x.status==='scheduled'&&x.planned_at));ok('Per-account calendar and rolling quota');
+ await request('POST',row+pa+'/verify',{});await request('POST',row+pa+'/publish',{confirm_live_publish:true},400);ok('Live publish remains blocked by dry-run');
+ const db=new Database(path.join(dir,'studio.db'));assert.equal((db.prepare("SELECT COUNT(*) AS c FROM destination_posts WHERE status='published' OR meta_post_id IS NOT NULL OR meta_video_id IS NOT NULL").get() as any).c,0);
+ assert.equal((db.prepare("SELECT COUNT(*) AS c FROM approvals WHERE action='live_consent'").get() as any).c,0);db.close();ok('No external IDs or live consent recorded');
+ console.log('TEST SUMMARY: '+count+' passed. QA: '+dir);
+}catch(e){console.error(e);console.error(logs);process.exitCode=1}finally{child.kill()}

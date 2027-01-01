@@ -20,6 +20,7 @@ import {
 } from './metaClient.ts';
 import { isAllowedBlobUrl, readMediaBuffer } from './mediaStorage.ts';
 import { hasValidApproval, isDemoOrSample } from './approvals.ts';
+import { legacyDestinationAllowed, managedByDestination } from './destinations.ts';
 
 export interface PublishOutcome {
   ok: boolean;
@@ -124,6 +125,8 @@ export async function executePostPublish(
     throw new Error('Target brand profile not found.');
   }
 
+  if (!legacyDestinationAllowed(db,profile.id)) return { ok:false, mode:'dry_run', status:post.status, message:'Publishing destination is disabled or unavailable.', post };
+  if (managedByDestination(db,post.id)) return { ok:false, mode:'dry_run', status:post.status, message:'This reel is managed by the per-account Publishing Board.', post };
   // Demo and sample content is preview-only. It can never reach Meta.
   if (isDemoOrSample(post)) {
     return { ok: false, mode: 'dry_run', status: post.status, message: 'Demo content cannot be published.', post };

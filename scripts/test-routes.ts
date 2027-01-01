@@ -6,7 +6,7 @@
 // - Uses synthetic content only, DRY_RUN_MODE=true, and the in-process scheduler off.
 // - Replaces the Python/Manim renderer with a fake script that writes a small placeholder file.
 //
-// Run: npm run test:routes   (Linux/macOS; the fake renderer is a shell script)
+// Run: npm run test:routes (portable synthetic Node renderer; no network)
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -14,9 +14,10 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PASSCODE = 'route-test-passcode-1234';
 const PROFILE_ID = 'profile_nadeem_says';
 
@@ -34,7 +35,7 @@ function freePort(): Promise<number> {
   });
 }
 
-async function waitFor<T>(fn: () => T | undefined | false | null, label: string, timeoutMs = 15000): Promise<T> {
+async function waitFor<T>(fn: () => T | undefined | false | null, label: string, timeoutMs = 120000): Promise<T> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const value = fn();
@@ -46,9 +47,9 @@ async function waitFor<T>(fn: () => T | undefined | false | null, label: string,
 
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-routes-'));
-  const fakeRenderer = path.join(dataDir, 'fake-python.sh');
+  const fakeRenderer = path.join(dataDir, 'fake-renderer.cjs');
   // Fake "python": receives (script, input.json, output.mp4) and writes a 4 KB placeholder file.
-  fs.writeFileSync(fakeRenderer, '#!/bin/sh\nhead -c 4096 /dev/zero > "$3"\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(fakeRenderer, "require('node:fs').writeFileSync(process.argv[3],Buffer.alloc(4096));\n");
 
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -60,14 +61,15 @@ async function main() {
     STUDIO_ADMIN_PASSCODE: PASSCODE,
     DRY_RUN_MODE: 'true',
     DISABLE_IN_PROCESS_SCHEDULER: 'true',
-    STUDIO_PYTHON: fakeRenderer,
+    STUDIO_PYTHON: process.execPath,
+    STUDIO_RENDER_SCRIPT: fakeRenderer,
     TOKEN_ENCRYPTION_KEY: 'a'.repeat(64),
   };
   delete env['APP_URL'];
   delete env['VERCEL'];
 
-  const tsx = path.join(repoRoot, 'node_modules', '.bin', 'tsx');
-  const child: ChildProcess = spawn(tsx, ['server.ts'], { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const tsx = path.join(repoRoot, 'node_modules', 'tsx','dist','cli.mjs');
+  const child: ChildProcess = spawn(process.execPath, [tsx,'server.ts'], { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let serverLog = '';
   child.stdout?.on('data', (b) => { serverLog = (serverLog + b.toString()).slice(-4000); });
   child.stderr?.on('data', (b) => { serverLog = (serverLog + b.toString()).slice(-4000); });

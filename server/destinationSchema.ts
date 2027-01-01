@@ -25,7 +25,7 @@ export const LEGACY_STATUS_SQL = `
     ELSE 'in_review'
   END`;
 
-export function applyDestinationSchema(db: Database.Database): void {
+export function applyDestinationSchema(db: Database.Database): "created"|"exists"|"skipped_duplicates" {
   // Run in one transaction so a failure leaves nothing half-created.
   db.transaction(() => {
     db.exec(`
@@ -168,6 +168,7 @@ export function applyDestinationSchema(db: Database.Database): void {
 
     backfillLegacy(db);
   })();
+  return ensureExternalAccountIndex(db);
 }
 
 // Mirror legacy posts. INSERT OR IGNORE means a post that is already mirrored is never changed,
@@ -190,6 +191,13 @@ function backfillLegacy(db: Database.Database): void {
     FROM profiles pr
     LEFT JOIN studio_pipeline_settings s ON s.profile_id = pr.id
   `).run(stamp, stamp);
+
+  // If a new profile points at an already registered Page after the unique index exists,
+  // keep a paused conflict placeholder, never fail migration or silently use another account.
+  db.prepare(`INSERT OR IGNORE INTO destinations(id,profile_id,platform,publisher,label,external_id,weekly_target,low_water_pct,slot_times,timezone,is_active,connection_status,legacy_default,created_at,updated_at)
+    SELECT 'dest_legacy_'||pr.id,pr.id,'facebook_page','direct_meta',COALESCE(NULLIF(pr.page_name,''),pr.name),NULL,COALESCE(s.publish_target,14),COALESCE(s.low_water_pct,25),COALESCE(s.times,'09:00,20:00'),'Asia/Karachi',0,'conflict',1,?,?
+    FROM profiles pr LEFT JOIN studio_pipeline_settings s ON s.profile_id=pr.id
+    WHERE NOT EXISTS (SELECT 1 FROM destinations d WHERE d.id='dest_legacy_'||pr.id)`).run(stamp,stamp);
 
   // 2. One asset per legacy post.
   db.prepare(`
@@ -218,4 +226,11 @@ function backfillLegacy(db: Database.Database): void {
       p.last_error, p.last_error_code, p.published_at, p.id, p.created_at, p.updated_at
     FROM posts p
   `).run();
+}
+
+export function ensureExternalAccountIndex(db:Database.Database): "created"|"exists"|"skipped_duplicates" {
+ if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='uq_destinations_platform_external'").get())return 'exists';
+ if(db.prepare("SELECT 1 FROM destinations WHERE external_id IS NOT NULL GROUP BY platform,external_id HAVING COUNT(*)>1 LIMIT 1").get())return 'skipped_duplicates';
+ db.exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_destinations_platform_external ON destinations(platform,external_id) WHERE external_id IS NOT NULL");
+ return 'created';
 }

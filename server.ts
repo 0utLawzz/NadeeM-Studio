@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { registerProductionRoutes } from './server/production.ts';
+import { registerDestinationRoutes } from './server/destinationRoutes.ts';
+import { managedByDestination } from './server/destinations.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -216,6 +218,9 @@ app.all('/api/cron/publish', async (req, res) => {
   }
 });
 
+// HttpOnly same-origin media cookie: native video/image tags cannot add Authorization headers.
+const STUDIO_MEDIA_COOKIE='studio_media_session';
+const mediaCookieOptions = { httpOnly:true, sameSite:'strict' as const, secure: (process.env['APP_URL']||'').startsWith('https:'), path:'/api/media' };
 // Studio dashboard authentication routes (public before auth gate)
 app.get('/api/studio-auth/status', (req, res) => {
   const setup = getAuthSetupState(db);
@@ -246,6 +251,7 @@ app.post('/api/studio-auth/setup', requireSameOrigin, (req, res) => {
     category: 'security',
     message: 'Initial Studio admin passcode was claimed and hashed with scrypt.',
   });
+  res.cookie(STUDIO_MEDIA_COOKIE,session.token,{...mediaCookieOptions,expires:new Date(session.expiresAt)});
   res.status(201).json({ ok: true, token: session.token, expires_at: session.expiresAt });
 });
 
@@ -266,16 +272,21 @@ app.post('/api/studio-auth/login', requireSameOrigin, (req, res) => {
     return;
   }
   const session = createAdminSession('Studio Admin');
+  res.cookie(STUDIO_MEDIA_COOKIE,session.token,{...mediaCookieOptions,expires:new Date(session.expiresAt)});
   res.json({ ok: true, token: session.token, expires_at: session.expiresAt });
 });
 
 app.post('/api/studio-auth/logout', requireSameOrigin, (req, res) => {
   revokeAdminBearer(req.headers.authorization);
+  res.clearCookie(STUDIO_MEDIA_COOKIE,mediaCookieOptions);
   res.json({ ok: true });
 });
 
 // Safe uploaded media streaming with strict path confinement (supports local preview <img>/<video>)
 app.get('/api/media/:filename', (req, res) => {
+  const session=validateAdminBearer(req.headers.authorization || (req.cookies?.[STUDIO_MEDIA_COOKIE] ? 'Bearer '+req.cookies[STUDIO_MEDIA_COOKIE] : undefined));
+  if(!session.authenticated){res.status(401).json({error:'Authentication required.'});return;}
+  res.setHeader('Cache-Control','private, no-store');
   try {
     const raw = req.params['filename'] || '';
     if (!raw || raw.includes('..') || raw.includes('/') || raw.includes('\\')) {
@@ -306,6 +317,7 @@ app.use('/api', (req, res, next) => {
 });
 
 registerProductionRoutes(app, requireSameOrigin);
+registerDestinationRoutes(app, requireSameOrigin);
 // Overview dashboard stats (strictly real counts & synced-only metrics)
 app.get('/api/overview', (req, res) => {
   const profileId = typeof req.query['profileId'] === 'string' ? req.query['profileId'] : null;
@@ -1193,6 +1205,7 @@ app.patch('/api/posts/:id', requireSameOrigin, (req, res) => {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
+  if (managedByDestination(db,existing.id)) {res.status(409).json({error:'This reel is managed by the account Publishing Board.'});return;}
   if (existing.status === 'published' || existing.status === 'publishing') {
     res.status(400).json({ error: 'Cannot edit a post that is publishing or already published.' });
     return;
@@ -1274,6 +1287,7 @@ app.post('/api/posts/:id/transition', requireSameOrigin, (req, res) => {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
+  if (managedByDestination(db,existing.id)) {res.status(409).json({error:'This reel is managed by the account Publishing Board.'});return;}
   if (existing.status === 'published' || existing.status === 'publishing') {
     res.status(400).json({ error: 'Published posts cannot change workflow state.' });
     return;

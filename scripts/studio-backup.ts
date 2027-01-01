@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 // Backup and restore for the local NadeeM Studio data folder.
 //
 // What is backed up:
@@ -198,7 +199,7 @@ async function cli(argv: string[]) {
 }
 
 // Run the CLI only when this file is executed directly, not when the test imports it.
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   cli(process.argv.slice(2)).catch((err) => {
     console.error(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

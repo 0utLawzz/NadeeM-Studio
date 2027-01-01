@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import { z } from 'zod';
+import { legacyDestinationAllowed, managedByDestination, ensureDefault } from './destinations.ts';
 import { sha256Hex } from './crypto.ts';
 import { DATA_DIR, UPLOADS_DIR, computeContentHash, getDb, logActivity, type ProfileRow } from './db.ts';
 import { hasValidApproval, invalidatePostApprovals, isDemoOrSample, recordApproval } from './approvals.ts';
@@ -105,10 +106,10 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
   const actorOf = (res: { locals: Record<string, unknown> }) => String(res.locals['actor'] || 'Studio Admin');
 
   // Local renderer availability: Python and the render script exist. This is NOT a remote heartbeat.
-  const root = path.resolve('..', '..', 'Manim Creator Toolkit');
+  const root = path.resolve('..','Shared Tools','Manim Creator Toolkit');
   const python = process.env['STUDIO_PYTHON'] || path.join(root, '.venv', 'Scripts', 'python.exe');
   const bin = path.join(root, 'bin');
-  const script = path.resolve('production', 'render_reel.py');
+  const script = process.env['STUDIO_RENDER_SCRIPT'] || path.resolve('production', 'render_reel.py');
   const rendererReady = () => fs.existsSync(python) && fs.existsSync(script);
 
   let running: string | null = null; // the item id currently rendering in this process
@@ -212,6 +213,7 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
   // Step 4 (local only): propose slots for approved reels, oldest approval first.
   // Only reels with a valid final approval for their current content can be planned.
   function plan(pid: string, force = false): number {
+    if (!legacyDestinationAllowed(db,pid)) return 0;
     const s = getSettings(pid);
     const stamp = now();
     const items = list(pid);
@@ -236,7 +238,7 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
     let planned = 0;
     // Oldest approved first (FIFO). Demo items and items without a current final approval are skipped.
     const approvals = items.filter((x) =>
-      x.stage === 'approved' && x.post_status === 'approved' && x.post_id &&
+      x.stage === 'approved' && x.post_status === 'approved' && x.post_id && !managedByDestination(db,x.post_id) &&
       !isDemoOrSample({ is_sample: x.post_is_sample }) &&
       hasValidApproval(db, x.post_id, x.post_content_hash || '', ['final_approve'])
     );
@@ -347,6 +349,8 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
       target=?, low=?, render_auto=?, publish_auto=?, times=?, render_refilling=0, publish_refilling=0 WHERE profile_id=?`)
       .run(s.production_target, s.publish_target, s.low_water_pct, s.publish_target, s.low_water_pct,
         Number(s.render_auto), Number(s.publish_auto), s.times, pid);
+    ensureDefault(db,pid);
+    db.prepare('UPDATE destinations SET weekly_target=?,low_water_pct=?,slot_times=?,updated_at=? WHERE profile_id=? AND legacy_default=1').run(s.publish_target,s.low_water_pct,s.times,now(),pid);
     res.json({ ok: true });
   });
 
