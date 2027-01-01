@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { redactText, redactValue, sha256Hex } from './crypto.ts';
+import { applyDestinationSchema } from './destinationSchema.ts';
 
 export const DATA_DIR =
   (process.env['DATA_DIR'] || '').trim() ||
@@ -344,6 +345,8 @@ export function initSchema(db: Database.Database): void {
     db.exec(`UPDATE studio_pipeline_settings SET production_target = target, publish_target = target,
       low_water_pct = CASE WHEN low <= 17 THEN 10 ELSE 25 END`);
   }
+  // Phase A multi-destination tables: additive only, idempotent, safe on every start.
+  applyDestinationSchema(db);
 }
 
 // SQLite has no "ADD COLUMN IF NOT EXISTS", so check PRAGMA table_info first.

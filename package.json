@@ -13,6 +13,7 @@
     "test:routes": "tsx scripts/test-routes.ts",
     "test:concurrency": "tsx scripts/test-concurrency.ts",
     "test:backup": "tsx scripts/test-backup.ts",
+    "test:phase-a": "tsx scripts/test-destination-phase-a.ts",
     "backup:studio": "tsx scripts/studio-backup.ts"
   },
   "dependencies": {
