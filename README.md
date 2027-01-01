@@ -20,10 +20,11 @@ Local-first, multi-brand social content production and publishing workspace. One
 | Review | Final approval or return with revision note, approval invalidation on edits |
 | Publishing | Per-account captions, approvals, quotas, Karachi-time calendar, FIFO refill, pause/resume |
 | Direct Facebook | Verified Page connection, explicit manual live consent, duplicate protection, uncertain-result reconciliation |
+| Direct YouTube | Account-specific metadata and Google OAuth/resumable upload adapter implemented and mock-tested; real owner authorization required |
 | Dashboard | Real stage counts, light/dark themes, responsive layout |
 | Recovery | Verified SQLite/media backups, protected deletion, encrypted local environment recovery on Windows |
 
-YouTube API and Buffer destinations are setup-only; manual destinations never send. The online dashboard, durable PostgreSQL storage and remote render-worker heartbeat are not yet complete. Local planning does not schedule a post on Facebook. Do not treat this repository as a production-ready hosted SaaS.
+YouTube API adapter is implemented locally and mock-tested, not live-authorized. See [YouTube setup and verification](docs/YOUTUBE_ADAPTER.md). Buffer is setup-only; manual destinations never send. The online dashboard, durable PostgreSQL storage and remote render-worker heartbeat are not yet complete. Local planning does not schedule a post on Facebook. Do not treat this repository as a production-ready hosted SaaS.
 
 ## Quick start
 
@@ -52,6 +53,7 @@ npm run test:phase-a
 npm run test:routes
 npm run test:concurrency
 npm run test:backup
+npm run test:youtube
 ```
 
 Real rendering integration additionally requires a working Manim Python and FFmpeg (see INSTALL.md). The latest verified local UI release passed 98 checks, including the actual renderer integration. See the implementation checkpoint for coverage and limitations.

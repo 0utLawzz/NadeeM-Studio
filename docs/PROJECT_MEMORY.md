@@ -1,6 +1,6 @@
 # Project memory (maintainer and agent handoff)
 
-Last verified checkpoint: 2027-01-01, local UI release f36eeb7. This is version-controlled project knowledge, not a user-data store or an automated AI memory database. Keep it safe for public source review.
+Last verified development checkpoint: 2027-01-01, approved UI f36eeb7 and direct YouTube adapter ede936f, integrated on isolated branch. This is version-controlled project knowledge, not a user-data store or an automated AI memory database. Keep it safe for public source review.
 
 ## Stable product decisions
 
@@ -16,12 +16,12 @@ Last verified checkpoint: 2027-01-01, local UI release f36eeb7. This is version-
 
 - Local SQLite app, Express/React, authenticated media and admin access. Real Windows UI and actual Manim render verified. 98 automated checks passed (13 backend, 32 schema, 20 routes, 3 concurrency, 11 backup, 19 destination integration); compiled TypeScript and production build passed.
 - Multi-account per-brand fanout, independent account approvals and calendar planning. Direct Facebook adapter verified in a separate authorized live test; hard dry-run restored immediately afterward. In this document no real account or post identifiers are recorded.
-- YouTube and Buffer adapters are setup-only in this checkpoint; manual destination never transmits. Do not claim unfinished work is live.
+- Direct YouTube is implemented on the same final-approved render/fanout pipeline: exact-channel OAuth, encrypted refresh credential, explicit YouTube title/privacy/category/kids/synthetic metadata, per-account approvals, resumable transfer, duplicate and uncertain-state protection, acknowledged result and status/statistics. Isolated mock suite 18/18 passed (37 mocked HTTPS requests), existing Phase A 32/32 and actual-render destination integration 19/19 passed; lint/build passed. Real Google project configuration and explicit owner connection/upload verification are pending. Read [YouTube adapter](YOUTUBE_ADAPTER.md). Buffer remains setup-only; manual destination never transmits.
 - Running local deployment must be updated only after backup, clean diff, verification, and maintainer approval. See [local completion](LOCAL_COMPLETION.md).
 
 ## Open roadmap
 
-1. Complete and independently verify YouTube API and Buffer adapters; preserve independent approval and consent gates.
+1. Complete authorized Google Cloud project setup, selected-channel OAuth and first real YouTube validation; complete and independently verify Buffer adapter. Preserve independent approval and consent gates.
 2. Implement durable online dashboard storage/auth, remote local render-worker protocol, authenticated heartbeat/offline status and resumable jobs. Current SQLite and in-memory session model is not safe for Vercel.
 3. Add optional direct Sheets integration; CSV exported from Sheets is supported now.
 4. Validate multiple tenants and hosted data isolation, backup restore, accessibility, installation and commercial licensing before sale.
