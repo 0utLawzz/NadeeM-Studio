@@ -92,32 +92,8 @@ export async function uploadMediaObject(params: {
   };
 }
 
-export async function deleteMediaObject(params: {
-  filename: string | null;
-  mediaUrl: string | null;
-}): Promise<void> {
-  const blobToken = (process.env['BLOB_READ_WRITE_TOKEN'] || '').trim();
-  if (blobToken && params.mediaUrl && isAllowedBlobUrl(params.mediaUrl)) {
-    await fetch('https://blob.vercel-storage.com/delete', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${blobToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ urls: [params.mediaUrl] }),
-    }).catch(() => {});
-    return;
-  }
-
-  if (params.filename) {
-    const safeBase = path.resolve(UPLOADS_DIR);
-    const resolved = path.resolve(safeBase, path.basename(params.filename));
-    if (resolved.startsWith(safeBase + path.sep) && fs.existsSync(resolved)) {
-      await fs.promises.unlink(resolved).catch(() => {});
-    }
-  }
-}
-
+// Permanent media deletion is intentionally not exposed. Upload cleanup above only removes
+// newly uploaded temporary copies after they are rejected or safely stored.
 export async function readMediaBuffer(params: {
   filename: string | null;
   mediaUrl: string | null;

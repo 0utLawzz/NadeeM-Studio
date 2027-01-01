@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
@@ -207,13 +206,6 @@ export function PostDetailModal({
       });
     });
 
-  const handleDelete = () =>
-    runAction('delete', async () => {
-      if (!post) return;
-      await apiRequest(`/api/posts/${post.id}`, { method: 'DELETE' });
-      onChanged();
-      onClose();
-    });
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
@@ -586,15 +578,9 @@ export function PostDetailModal({
                   <span className="text-xs text-slate-400 font-mono">
                     {post.media_original_name ? `${post.media_original_name} · ${formatBytes(post.media_size_bytes)}` : 'No binary uploaded'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    disabled={busy !== null}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 hover:underline"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete Post
-                  </button>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700" title="Permanent deletion is disabled. Your files and audit history remain available.">
+                    <ShieldCheck className="w-3.5 h-3.5" /> Delete protected
+                  </span>
                 </div>
               </div>
 

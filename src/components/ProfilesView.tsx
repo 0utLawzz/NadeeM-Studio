@@ -7,7 +7,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
-  Trash2,
+  ShieldCheck,
   Unplug,
 } from 'lucide-react';
 import { apiRequest, isTrustedOAuthOrigin } from '../lib/api';
@@ -238,18 +238,6 @@ export function ProfilesView({ profiles, env, onRefresh }: ProfilesViewProps) {
     }
   };
 
-  const handleDeleteProfile = async (id: string) => {
-    setBusy('delete_profile');
-    try {
-      await apiRequest(`/api/profiles/${id}`, { method: 'DELETE' });
-      setSelectedId(profiles[0]?.id || 'profile_nadeem_says');
-      onRefresh();
-    } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Could not delete profile.' });
-    } finally {
-      setBusy(null);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -408,17 +396,9 @@ export function ProfilesView({ profiles, env, onRefresh }: ProfilesViewProps) {
                   </div>
                 </div>
 
-                {!selected.is_default && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteProfile(selected.id)}
-                    disabled={busy !== null}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 hover:underline"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Remove Profile
-                  </button>
-                )}
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700" title="Permanent profile deletion is disabled. Pause the publishing account in Step 4.">
+                  <ShieldCheck className="w-3.5 h-3.5" /> Delete protected
+                </span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-slate-200 text-xs">

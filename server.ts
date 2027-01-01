@@ -74,7 +74,6 @@ import {
   verifyAdminLogin,
 } from './server/auth.ts';
 import {
-  deleteMediaObject,
   getActiveStorageBackend,
   uploadMediaObject,
 } from './server/mediaStorage.ts';
@@ -96,6 +95,13 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
+// Secret configuration, databases and repository files are never web resources.
+app.use((req,res,next)=>{
+  if (/^\/(?:\.env(?:[./]|$)|\.git(?:[./]|$)|data(?:\/|$)|backups(?:\/|$))/i.test(req.path)) {
+    res.status(404).json({error:'Not found.'}); return;
+  }
+  next();
+});
 
 const BASE_COOKIE_OPTIONS = {
   httpOnly: true,
@@ -289,7 +295,7 @@ app.get('/api/media/:filename', (req, res) => {
   res.setHeader('Cache-Control','private, no-store');
   try {
     const raw = req.params['filename'] || '';
-    if (!raw || raw.includes('..') || raw.includes('/') || raw.includes('\\')) {
+    if (!raw || raw.startsWith('.') || raw.includes('..') || raw.includes('/') || raw.includes('\\')) {
       res.status(400).json({ error: 'Invalid media filename.' });
       return;
     }
@@ -298,7 +304,13 @@ app.get('/api/media/:filename', (req, res) => {
       res.status(404).json({ error: 'Media file not found.' });
       return;
     }
-    res.sendFile(resolved);
+    const stat=fs.lstatSync(resolved);
+    const safeBase=fs.realpathSync(UPLOADS_DIR);
+    const actual=fs.realpathSync(resolved);
+    if(!stat.isFile()||stat.isSymbolicLink()||!actual.startsWith(safeBase+path.sep)){
+      res.status(404).json({error:'Media file not found.'});return;
+    }
+    res.sendFile(actual);
   } catch {
     res.status(400).json({ error: 'Invalid media request.' });
   }
@@ -481,26 +493,12 @@ app.patch('/api/profiles/:id', requireSameOrigin, (req, res) => {
   res.json({ profile: toSafeProfile(updated) });
 });
 
+// Permanent deletion of records or attached files is intentionally unavailable.
+// Account pause in Step 4 preserves history, and explicit disconnect only revokes the stored token.
 app.delete('/api/profiles/:id', requireSameOrigin, (req, res) => {
-  const id = req.params['id'];
-  const existing = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as
-    | ProfileRow
-    | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Profile not found.' });
-    return;
-  }
-  if (existing.is_default) {
-    res.status(400).json({ error: 'Cannot delete the default brand profile.' });
-    return;
-  }
-  db.prepare('DELETE FROM profiles WHERE id = ?').run(id);
-  logActivity(db, {
-    level: 'warn',
-    category: 'profile',
-    message: `Removed brand profile "${existing.name}".`,
-  });
-  res.json({ ok: true });
+  const existing = db.prepare('SELECT id FROM profiles WHERE id = ?').get(req.params['id']);
+  if (!existing) { res.status(404).json({ error: 'Profile not found.' }); return; }
+  res.status(409).json({ error: 'Delete protection is ON. Pause the publishing destination instead; the profile and history are preserved.' });
 });
 
 // Manual Page Access Token fallback (verified against live Meta Graph API before saving!)
@@ -1600,26 +1598,10 @@ app.post('/api/posts/:id/check-reel-status', requireSameOrigin, async (req, res)
   }
 });
 
-app.delete('/api/posts/:id', requireSameOrigin, async (req, res) => {
-  const existing = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params['id']) as
-    | PostRow
-    | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Post not found.' });
-    return;
-  }
-  await deleteMediaObject({
-    filename: existing.media_filename,
-    mediaUrl: existing.media_url,
-  });
-  db.prepare('DELETE FROM posts WHERE id = ?').run(existing.id);
-  logActivity(db, {
-    level: 'info',
-    category: 'production',
-    profileId: existing.profile_id,
-    message: `Deleted post "${existing.title}".`,
-  });
-  res.json({ ok: true });
+app.delete('/api/posts/:id', requireSameOrigin, (req, res) => {
+  const existing = db.prepare('SELECT id FROM posts WHERE id = ?').get(req.params['id']);
+  if (!existing) { res.status(404).json({ error: 'Post not found.' }); return; }
+  res.status(409).json({ error: 'Delete protection is ON. This post, its media and its audit history are preserved. Return it for revision or pause the destination instead.' });
 });
 
 // ========================

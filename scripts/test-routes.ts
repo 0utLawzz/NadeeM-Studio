@@ -293,6 +293,29 @@ async function main() {
       assert.equal(demoTouched.status, 'in_review');
     });
 
+    await check('delete API preserves approved post, attached media and all approval history', async () => {
+      const {post_id}=db.prepare('SELECT post_id FROM studio_intake WHERE id=?').get(idA) as {post_id:string};
+      const post=db.prepare('SELECT * FROM posts WHERE id=?').get(post_id) as {media_filename:string};
+      const media=path.join(dataDir,'uploads',post.media_filename);
+      const before=fs.readFileSync(media);
+      const approvals=db.prepare('SELECT COUNT(*) n FROM approvals WHERE entity_id=?').get(post_id);
+      assert.equal((await api('DELETE','/api/posts/'+post_id)).status,409);
+      assert.deepEqual(db.prepare('SELECT * FROM posts WHERE id=?').get(post_id),post);
+      assert.deepEqual(fs.readFileSync(media),before);
+      assert.deepEqual(db.prepare('SELECT COUNT(*) n FROM approvals WHERE entity_id=?').get(post_id),approvals);
+      assert.throws(()=>db.prepare('DELETE FROM posts WHERE id=?').run(post_id),/delete protection/i);
+    });
+    await check('nondefault profile cannot be deleted through UI API or direct application SQL', async () => {
+      const r=await api('POST','/api/profiles',{name:'Protected QA Profile',handle:'@qa',page_category:'Test'});
+      assert.equal(r.status,201);
+      const id=(r.body['profile'] as {id:string}).id;
+      assert.equal((await api('DELETE','/api/profiles/'+id)).status,409);
+      assert.ok(db.prepare('SELECT 1 FROM profiles WHERE id=?').get(id));
+      assert.throws(()=>db.prepare('DELETE FROM profiles WHERE id=?').run(id),/delete protection/i);
+    });
+    await check('environment and database paths cannot be served over HTTP', async()=>{
+      for(const route of ['/.env','/.env.local','/.git/config','/data/studio.db','/backups/manifest.json']) assert.equal((await api('GET',route,undefined,false)).status,404,route);
+    });
     db.close();
     console.log(`\nAll ${passed} route checks passed.`);
   } finally {

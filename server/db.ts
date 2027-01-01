@@ -347,6 +347,18 @@ export function initSchema(db: Database.Database): void {
   }
   // Phase A multi-destination tables: additive only, idempotent, safe on every start.
   applyDestinationSchema(db);
+  // Prevent accidental destructive SQL through the Studio connection, even if a future route
+  // attempts to delete content or history. Recovery/retention is handled through offline backups.
+  // A privileged OS/SQLite administrator can still alter the database: this is app-level protection.
+  const protectedTables = ['profiles','posts','publish_attempts','activity_logs','settings',
+    'studio_intake','studio_pipeline_settings','approvals','destinations','reel_assets',
+    'destination_posts','cross_brand_grants'];
+  for (const table of protectedTables) {
+    db.exec(`CREATE TRIGGER IF NOT EXISTS protect_delete_${table}
+      BEFORE DELETE ON ${table}
+      BEGIN SELECT RAISE(ABORT,'Studio delete protection is ON. Records are preserved.'); END;`);
+  }
+  db.pragma('recursive_triggers = ON');
 }
 
 // SQLite has no "ADD COLUMN IF NOT EXISTS", so check PRAGMA table_info first.
