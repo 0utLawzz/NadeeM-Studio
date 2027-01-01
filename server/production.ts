@@ -477,6 +477,9 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
       const postId = item.post_id;
       db.transaction(() => {
         invalidatePostApprovals(db, postId, 'returned for revision');
+        // The Step 1 approval of the intake item is withdrawn too: the content must be approved again.
+        db.prepare('UPDATE approvals SET invalidated_at=?, invalidated_reason=? WHERE entity_id=? AND invalidated_at IS NULL')
+          .run(stamp, 'returned for revision', item.id);
         // The old draft is no longer linked to an intake item, so it becomes a plain draft.
         db.prepare("UPDATE posts SET status='draft', last_error=?, updated_at=? WHERE id=? AND stage='production'")
           .run('Returned for revision: ' + note.slice(0, 300), stamp, postId);
