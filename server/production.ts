@@ -41,6 +41,7 @@ type Item = {
   revision_note: string | null;
   attempt_count: number;
   started_at: string | null;
+  render_finished_at: string | null;
   updated_at: string;
   created_at: string;
 };
@@ -130,7 +131,7 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
 
     // Atomic claim: only one caller can move the item from queued to rendering.
     const claimed = db.prepare(
-      "UPDATE studio_intake SET stage='rendering', started_at=?, error=NULL, attempt_count=attempt_count+1, updated_at=? WHERE id=? AND stage='queued'",
+      "UPDATE studio_intake SET stage='rendering', started_at=?, render_finished_at=NULL, error=NULL, attempt_count=attempt_count+1, updated_at=? WHERE id=? AND stage='queued'",
     ).run(now(), now(), item.id).changes;
     if (!claimed) return false;
     running = item.id;
@@ -167,7 +168,8 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
       done = true;
       clearTimeout(timeout);
       running = null;
-      db.prepare("UPDATE studio_intake SET stage='failed', error=?, updated_at=? WHERE id=?").run(message, now(), item.id);
+      const finished=now();
+      db.prepare("UPDATE studio_intake SET stage='failed', error=?, render_finished_at=?, updated_at=? WHERE id=?").run(message, finished, finished, item.id);
     }
 
     child.on('error', () => fail('Could not start local renderer.'));
@@ -196,7 +198,7 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
           db.prepare(`INSERT INTO posts(id,profile_id,title,caption,hashtags,media_type,media_filename,media_original_name,media_mime,media_size_bytes,media_url,stage,status,publish_mode,idempotency_key,content_hash,max_retries,is_sample,created_at,updated_at)
             VALUES(?,?,?,?,?,'reel',?,?,?,?,?,'production','in_review','dry_run',?,?,3,0,?,?)`)
             .run(postId, profile.id, data.title, data.caption, data.hashtags, filename, filename, 'video/mp4', size, mediaUrl, 'idem_' + postId, hash, stamp, stamp);
-          db.prepare("UPDATE studio_intake SET stage='review', post_id=?, updated_at=? WHERE id=?").run(postId, stamp, item.id);
+          db.prepare("UPDATE studio_intake SET stage='review', post_id=?, render_finished_at=?, updated_at=? WHERE id=?").run(postId, stamp, stamp, item.id);
         })();
         logActivity(db, { level: 'info', category: 'production', profileId: profile.id, postId, message: 'Rendered locally; waiting for final review.' });
         done = true;
@@ -299,7 +301,10 @@ export function registerProductionRoutes(app: Express, sameOrigin: RequestHandle
       audioUrl: i.audio ? '/api/media/' + i.audio : null,
       isDemo: isDemoOrSample({ is_sample: i.post_is_sample }),
       elapsedSeconds: i.started_at && i.stage === 'rendering'
-        ? Math.round((Date.parse(stamp) - Date.parse(i.started_at)) / 1000)
+        ? Math.max(0,Math.round((Date.parse(stamp) - Date.parse(i.started_at)) / 1000))
+        : null,
+      renderDurationSeconds: i.started_at && i.render_finished_at
+        ? Math.max(0,Math.round((Date.parse(i.render_finished_at)-Date.parse(i.started_at))/1000))
         : null,
     }));
     const production = productionInventory(pid);

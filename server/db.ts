@@ -336,6 +336,7 @@ export function initSchema(db: Database.Database): void {
   addColumnIfMissing(db, 'posts', 'needs_reconciliation', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'studio_intake', 'revision_note', 'TEXT');
   addColumnIfMissing(db, 'studio_intake', 'attempt_count', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'studio_intake', 'render_finished_at', 'TEXT');
   // Add all three queue columns first, then carry the old values over once (only on the first upgrade).
   const addedTargets = addColumnIfMissing(db, 'studio_pipeline_settings', 'production_target', 'INTEGER NOT NULL DEFAULT 14');
   addColumnIfMissing(db, 'studio_pipeline_settings', 'publish_target', 'INTEGER NOT NULL DEFAULT 14');

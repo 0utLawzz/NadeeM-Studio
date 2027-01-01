@@ -14,3 +14,6 @@ This branch extends the existing Phase A schema. It is a **local** Studio, not a
 - QA commands: npm run lint, npm run build, npx tsx scripts/test-backend.ts, npm run test:phase-a, npm run test:routes, npm run test:concurrency, npm run test:backup. Real renderer QA: set STUDIO_PYTHON to shared toolkit .venv/Scripts/python.exe and run npm run test:destinations (isolated temporary data, no public posts).
 
 Verified Windows result: 13 backend, 32 Phase A, 16 legacy routes, 3 concurrency, 11 backup, 19 multi-account integration checks. Actual 8-second Windows Manim MP4 (220,082 bytes) rendered and was previewed; browser desktop 1440px/mobile 390px passed, no JS errors or horizontal overflow. Anonymous media returned HTTP 401. No live Meta connection or public posting was used in QA.
+
+## Render status
+A navy-and-teal production panel shows the active title, an accessible indeterminate animation and elapsed seconds obtained from the render start timestamp. On completion or failure a dismissible status panel shows the measured duration, actual outcome, and a one-click route to Step 3 or the production error/retry queue. Completion time is persisted with the render attempt. No estimated percentage, ETA, browser permission or external notification is needed. Desktop/mobile success and failure flows were verified against an isolated synthetic renderer.

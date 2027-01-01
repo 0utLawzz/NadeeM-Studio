@@ -205,6 +205,15 @@ async function main() {
       assert.equal(post.is_sample, 0);
     });
 
+    await check('render status has persisted actual completion time and duration', async () => {
+      const r=await api('GET',`/api/production/pipeline/${PROFILE_ID}`);
+      const item=(r.body.items as Array<{id:string;stage:string;render_finished_at:string|null;renderDurationSeconds:number|null;elapsedSeconds:number|null}>).find(x=>x.id===idA)!;
+      assert.equal(item.stage,'review');
+      assert.ok(item.render_finished_at&&Number.isFinite(Date.parse(item.render_finished_at)));
+      assert.ok(typeof item.renderDurationSeconds==='number'&&item.renderDurationSeconds>=0);
+      assert.equal(item.elapsedSeconds,null);
+    });
+
     await check('Step 3 final approval moves the reel to the publishing board', async () => {
       const r = await api('POST', `/api/production/item/${idA}/final`);
       assert.equal(r.status, 200);
