@@ -9,7 +9,6 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import {
   decryptSecret,
@@ -95,6 +94,23 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
+// Hosted evaluation is deliberately read-only until durable storage and worker integration ship.
+// Never accept admin setup, OAuth callbacks, uploads, schedules or publishing on temporary SQLite.
+if (process.env['VERCEL']) {
+  app.use((req, res, next) => {
+    if (req.path === '/api/health' && req.method === 'GET') { next(); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    const configured = (process.env['STUDIO_ADMIN_PASSCODE'] || '').trim().length >= 10;
+    if (!configured) { res.status(503).json({ error: 'Hosted Studio is locked until an administrator passcode is configured.' }); return; }
+    const authWrite = req.method === 'POST' && ['/api/studio-auth/login', '/api/studio-auth/logout'].includes(req.path);
+    const requestPath = req.path.toLowerCase();
+    const blockedRead = ['/auth', '/api/auth', '/api/cron', '/api/youtube'].some(prefix => requestPath === prefix || requestPath.startsWith(prefix + '/'));
+    if (!authWrite && (req.method !== 'GET' || blockedRead)) {
+      res.status(503).json({ error: 'Hosted evaluation is read-only. Use Local Studio for production, account connections and posting.' }); return;
+    }
+    next();
+  });
+}
 // Secret configuration, databases and repository files are never web resources.
 app.use((req,res,next)=>{
   if (/^\/(?:\.env(?:[./]|$)|\.git(?:[./]|$)|data(?:\/|$)|backups(?:\/|$))/i.test(req.path)) {
@@ -188,6 +204,8 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'nadeem-studio',
+    hosted_preview: Boolean(process.env['VERCEL']),
+    ...(process.env['VERCEL'] ? { durable_storage_ready: false } : {}),
     dry_run_mode: isDryRunEnabled(db),
     dry_run_env_locked: isHardDryRunLocked(),
     storage_backend: getActiveStorageBackend(),
@@ -1866,6 +1884,7 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
 async function startServer() {
   const port = Number(process.env['PORT'] || 3000);
   if (process.env['NODE_ENV'] !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
