@@ -64,6 +64,7 @@ export function StudioAuthGate({ setupMode, onAuthenticated }: StudioAuthGatePro
         </div>
 
         <div className="space-y-1">
+          {import.meta.env.VITE_STUDIO_HOSTED_PREVIEW === "true" && <p className="text-xs rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">Hosted evaluation only. Real local records and publishing are not connected.</p>}
           <h2 className="text-base font-semibold text-slate-900">
             {isFirstRun ? 'First-Run Admin Setup' : 'Sign In to Studio'}
           </h2>
