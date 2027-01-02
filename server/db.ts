@@ -7,7 +7,7 @@ import { applyDestinationSchema } from './destinationSchema.ts';
 
 export const DATA_DIR =
   (process.env['DATA_DIR'] || '').trim() ||
-  (process.env['VERCEL'] ? '/tmp/nadeem-studio-data' : path.resolve('data'));
+  (process.env['VERCEL'] ? (process.env.HOSTED_NEON_REVIEW === 'true' ? '/tmp/nadeem-studio-neon-review' : '/tmp/nadeem-studio-data') : path.resolve('data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const DB_PATH = path.join(DATA_DIR, 'studio.db');
 
@@ -166,7 +166,7 @@ export function getDb(customPath?: string): Database.Database {
   db.pragma('foreign_keys = ON');
   initSchema(db);
   if (!customPath) {
-    seedInitialData(db);
+    if (!(process.env.VERCEL && process.env.HOSTED_NEON_REVIEW === 'true')) seedInitialData(db);
     dbInstance = db;
   }
   return db;
@@ -634,3 +634,4 @@ export function getMetaApiVersion(db: Database.Database): string {
   const fromDb = getSetting(db, 'meta_graph_api_version', 'v27.0').trim();
   return /^v\d+\.\d+$/.test(fromDb) ? fromDb : 'v27.0';
 }
+
