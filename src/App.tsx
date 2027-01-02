@@ -330,7 +330,7 @@ export default function App() {
 
         <div className="studio-context"><span><ShieldCheck size={14}/> {dryRunMode?'Dry-run safeguard ON':'Live confirm mode'}</span><span>{VIEW_LABELS[view]}</span><button onClick={()=>void handleLogout()} aria-label="Sign out"><LogOut size={14}/> <span>Sign out</span></button></div>
         <main className="studio-content flex-1 p-3 sm:p-6 lg:p-7 w-full mx-auto space-y-6">
-          {import.meta.env.VITE_STUDIO_HOSTED_PREVIEW === "true" && <div role="status" className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900">Hosted evaluation only · Read-only sample database. Local drafts and accounts are not synced. Continue production in Local Studio.</div>}
+          {import.meta.env.VITE_STUDIO_HOSTED_PREVIEW === "true" && <div role="status" className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900">Hosted evaluation only · Neon review snapshot. Imported drafts and private media are read-only; publishing remains in Local Studio.</div>}
           {error && (
             <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
               {error}
@@ -604,3 +604,4 @@ export default function App() {
     </div>
   );
 }
+
