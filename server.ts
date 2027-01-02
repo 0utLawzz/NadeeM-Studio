@@ -77,6 +77,7 @@ import {
   uploadMediaObject,
 } from './server/mediaStorage.ts';
 import { isPostgresConfigured } from './server/postgresStore.ts';
+import { hostedNeonReview, prepareHostedNeonReview, hostedMediaUrl } from './server/hostedNeonReview.ts';
 import { clearReconciliationFlag, executePostPublish, recoverInterruptedPublishing, resolveSafeUploadPath } from './server/publisher.ts';
 import { hasValidApproval, invalidatePostApprovals, isDemoOrSample, recordApproval } from './server/approvals.ts';
 import { runSchedulerTick, startScheduler } from './server/scheduler.ts';
@@ -205,7 +206,7 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     service: 'nadeem-studio',
     hosted_preview: Boolean(process.env['VERCEL']),
-    ...(process.env['VERCEL'] ? { durable_storage_ready: false } : {}),
+    ...(process.env['VERCEL'] ? { durable_storage_ready: false, neon_review_configured: hostedNeonReview } : {}),
     dry_run_mode: isDryRunEnabled(db),
     dry_run_env_locked: isHardDryRunLocked(),
     storage_backend: getActiveStorageBackend(),
@@ -307,7 +308,7 @@ app.post('/api/studio-auth/logout', requireSameOrigin, (req, res) => {
 });
 
 // Safe uploaded media streaming with strict path confinement (supports local preview <img>/<video>)
-app.get('/api/media/:filename', (req, res) => {
+app.get('/api/media/:filename', async (req, res) => {
   const session=validateAdminBearer(req.headers.authorization || (req.cookies?.[STUDIO_MEDIA_COOKIE] ? 'Bearer '+req.cookies[STUDIO_MEDIA_COOKIE] : undefined));
   if(!session.authenticated){res.status(401).json({error:'Authentication required.'});return;}
   res.setHeader('Cache-Control','private, no-store');
@@ -316,6 +317,13 @@ app.get('/api/media/:filename', (req, res) => {
     if (!raw || raw.startsWith('.') || raw.includes('..') || raw.includes('/') || raw.includes('\\')) {
       res.status(400).json({ error: 'Invalid media filename.' });
       return;
+    }
+    if (hostedNeonReview) {
+      await prepareHostedNeonReview(db);
+      const url = hostedMediaUrl(raw);
+      if (!url) { res.status(404).json({error:'Media file not found.'}); return; }
+      res.setHeader('Referrer-Policy','no-referrer');
+      res.redirect(302,url); return;
     }
     const resolved = resolveSafeUploadPath(raw);
     if (!fs.existsSync(resolved)) {
@@ -335,7 +343,7 @@ app.get('/api/media/:filename', (req, res) => {
 });
 
 // Enforce server-side admin authorization on all remaining sensitive /api/* routes
-app.use('/api', (req, res, next) => {
+app.use('/api', async (req, res, next) => {
   const session = validateAdminBearer(req.headers.authorization);
   if (!session.authenticated) {
     res.status(401).json({ error: 'Authentication required. Please sign in to NadeeM Studio.' });
@@ -343,6 +351,9 @@ app.use('/api', (req, res, next) => {
   }
   // Audit records use this verified name, never a name sent in the request body.
   res.locals['actor'] = session.actor || 'Studio Admin';
+  if (hostedNeonReview) {
+    try { await prepareHostedNeonReview(db); } catch { res.status(503).json({error:'Neon private review data is unavailable.'}); return; }
+  }
   next();
 });
 
@@ -1908,4 +1919,5 @@ export { app };
 if (!process.env['VERCEL']) {
   startServer();
 }
+
 
